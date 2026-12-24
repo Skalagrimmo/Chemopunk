@@ -3,6 +3,8 @@ package com.example
 import com.example.engine.AsciiCharacterBuffer
 import com.example.engine.AsciiShaders
 import com.example.engine.FontAtlasGenerator
+import com.example.engine.IndustrialGlyphs
+import com.example.engine.IndustrialWorldArt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -12,6 +14,50 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class AsciiGlRendererTest {
+
+    @Test
+    fun atlasUsesTransparentAlphaAndUniqueIndustrialGlyphs() {
+        val atlas = FontAtlasGenerator.buildAtlasRgba()
+        fun opaquePixels(ch: Char): Int {
+            val index = FontAtlasGenerator.getGlyphIndex(ch)
+            val x = (index % 16) * 16
+            val y = (index / 16) * 16
+            return (0 until 16).sumOf { row ->
+                (0 until 16).count { col -> atlas[((y + row) * 256 + x + col) * 4 + 3].toInt() != 0 }
+            }
+        }
+        assertEquals(0, opaquePixels(' '))
+        assertTrue(opaquePixels('#') in 1..255)
+        val glyphs = listOf(IndustrialGlyphs.PLAYER, IndustrialGlyphs.VISOR, IndustrialGlyphs.HOSTILE,
+            IndustrialGlyphs.TERMINAL, IndustrialGlyphs.LOCKER, IndustrialGlyphs.SWITCH,
+            IndustrialGlyphs.BEACON, IndustrialGlyphs.VENDOR, IndustrialGlyphs.GATE, IndustrialGlyphs.SHADOW)
+        assertEquals(glyphs.size, glyphs.map { FontAtlasGenerator.getGlyphIndex(it) }.distinct().size)
+        glyphs.forEach { assertTrue(opaquePixels(it) in 1..255) }
+        assertEquals(FontAtlasGenerator.getGlyphIndex('?'), FontAtlasGenerator.getGlyphIndex('\u2603'))
+        assertTrue(AsciiShaders.FRAGMENT_SHADER.contains("rawGlyphMask = atlasSample.a;"))
+        assertTrue(AsciiShaders.MESH_3D_ASCII_FRAGMENT_SHADER.contains("glyphAlpha = glyphSample.a;"))
+    }
+
+    @Test
+    fun floorDiamondAndWallFacesMatchIsometricProjection() {
+        val buffer = AsciiCharacterBuffer(maxQuads = 8)
+        val art = IndustrialWorldArt(buffer, 1.5f, 1.5f, 1f, 1f, 1f, 1f)
+        art.diamond(100f, 200f, 34f, 17f, 0x47565D)
+        art.wall(100f, 200f, 34f, 17f, 32f, false)
+        val nativeBuffer = buffer.finishWrite()
+        val stride = AsciiCharacterBuffer.FLOATS_PER_VERTEX
+        assertEquals(5 * 6, buffer.vertexCount)
+        assertEquals(100f, nativeBuffer.get(0), 0.001f)
+        assertEquals(183f, nativeBuffer.get(1), 0.001f)
+        assertEquals(134f, nativeBuffer.get(stride), 0.001f)
+        assertEquals(200f, nativeBuffer.get(stride + 1), 0.001f)
+        assertEquals(100f, nativeBuffer.get(stride * 2), 0.001f)
+        assertEquals(217f, nativeBuffer.get(stride * 2 + 1), 0.001f)
+        assertEquals(1f, nativeBuffer.get(AsciiCharacterBuffer.BG_OFFSET + 3), 0.001f)
+        val firstWallVertex = 6 * stride
+        assertEquals(168f, nativeBuffer.get(firstWallVertex + 1), 0.001f)
+        assertEquals(217f, nativeBuffer.get(firstWallVertex + stride * 2 + 1), 0.001f)
+    }
 
     @Test
     fun testFontAtlasGlyphUvMapping() {

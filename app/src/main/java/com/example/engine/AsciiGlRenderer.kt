@@ -8,6 +8,7 @@ import com.example.data.Enemy
 import com.example.data.FloatingText
 import com.example.data.Player
 import com.example.data.TileType
+import com.example.data.InteractiveObjectType
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.cos
@@ -112,13 +113,19 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
     private val lightMapBuffer = LightMapBuffer(width = 32, height = 32, lightingEngine = lightingEngine)
     val dynamicLightMapSystem = GlDynamicLightMapSystem(mapWidth = 32, mapHeight = 32)
     private val characterBuffer = AsciiCharacterBuffer(maxQuads = 12288)
-    private val subPixelBuffer = AsciiCharacterBuffer(maxQuads = 8192)
+    private val subPixelBuffer by lazy(LazyThreadSafetyMode.NONE) { AsciiCharacterBuffer(maxQuads = 8192) }
     private val activeLightsBuffer = mutableListOf<LightSource>()
     val mesh3dRenderer = Ascii3dMeshRenderer()
 
     fun updateState(snapshot: RenderSnapshot) {
         synchronized(stateLock) {
             pendingSnapshot = snapshot
+        }
+    }
+
+    fun updateCamera(panX: Float, panY: Float, zoom: Float) {
+        synchronized(stateLock) {
+            pendingSnapshot = pendingSnapshot.copy(panOffsetX = panX, panOffsetY = panY, zoomLevel = zoom)
         }
     }
 
@@ -450,12 +457,12 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
 
     private fun buildWorldGeometry(animTime: Float) {
         characterBuffer.beginWrite()
-        subPixelBuffer.beginWrite()
-
         val snap = currentSnapshot
+        if (snap.enableSubPixel) subPixelBuffer.beginWrite()
         val mapGrid = snap.mapGrid
         if (mapGrid.isEmpty()) {
             characterBuffer.finishWrite()
+            if (snap.enableSubPixel) subPixelBuffer.finishWrite()
             return
         }
 
@@ -561,8 +568,6 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
             animTime = animTime
         )
 
-        // Draw Engagement Radius (Dotted ring)
-        renderEngagementRing(centerX, centerY, player.x, player.y, zoom, snap.paletteIndex)
 
         // Depth sorted 2.5D Isometric Rendering (r + c from back to front)
         val maxDepth = rows + cols
@@ -576,7 +581,7 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
                     val lighting = lightMapBuffer.getTileLighting(c, r, elevation)
 
                     if (lighting.isFOWHidden) {
-                        val (isoX, isoY) = characterBuffer.gridToIso(c.toFloat(), r.toFloat(), 0f, centerX, centerY, player.x, player.y, zoom)
+                        val (isoX, isoY) = characterBuffer.gridToIso(c + 0.5f, r + 0.5f, 0f, centerX, centerY, player.x, player.y, zoom)
                         if (isoX in -40f..surfaceWidth + 40f && isoY in -40f..surfaceHeight + 40f) {
                             characterBuffer.pushCharCell(
                                 cx = isoX, cy = isoY,
@@ -592,60 +597,9 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
                     val isSelected = (snap.selectedTile?.first == c && snap.selectedTile?.second == r)
                     renderIsoTileGl(tile, c, r, centerX, centerY, player.x, player.y, zoom, lighting, isSelected, animTime, snap.paletteIndex)
 
-                    // Sharp Edge Isolation & Contours for Walls & Hazard Pools
-                    if (tile == TileType.WALL || tile == TileType.TOXIC_POOL) {
-                        val edges = SharpEdgeIsolationEngine.extractTileEdges(mapGrid, c, r)
-                        val rampType = CustomRampEngine.RampType.fromIndex(snap.paletteIndex)
-                        val (edR, edG, edB) = rampType.edgeTint
-
-                        edges.forEach { edge ->
-                            val (edgeIsoX, edgeIsoY) = characterBuffer.gridToIso(
-                                edge.gridX, edge.gridY, edge.elevation,
-                                centerX, centerY, player.x, player.y, zoom
-                            )
-                            if (edgeIsoX in -40f..surfaceWidth + 40f && edgeIsoY in -40f..surfaceHeight + 40f) {
-                                characterBuffer.pushCharCell(
-                                    cx = edgeIsoX,
-                                    cy = edgeIsoY,
-                                    halfW = 12f * zoom,
-                                    halfH = 12f * zoom,
-                                    z = edge.elevation + 0.04f,
-                                    char = edge.char,
-                                    fgR = edR, fgG = edG, fgB = edB, fgA = 0.95f,
-                                    lightIntensity = lighting.totalIntensity * 1.25f,
-                                    edgeFlag = 1.0f,
-                                    edgeStrength = edge.isolationStrength
-                                )
-                            }
-                        }
-                    }
-
-                    // Sharp Edge Isolation for Target Selection Reticle
-                    if (isSelected) {
-                        val reticleEdges = SharpEdgeIsolationEngine.getSelectionReticleEdges(c, r)
-                        reticleEdges.forEach { edge ->
-                            val (retIsoX, retIsoY) = characterBuffer.gridToIso(
-                                edge.gridX, edge.gridY, 0.1f,
-                                centerX, centerY, player.x, player.y, zoom
-                            )
-                            characterBuffer.pushCharCell(
-                                cx = retIsoX + edge.normalX * 14f * zoom,
-                                cy = retIsoY,
-                                halfW = 10f * zoom,
-                                halfH = 12f * zoom,
-                                z = 0.1f,
-                                char = edge.char,
-                                fgR = 1.0f, fgG = 0.85f, fgB = 0.2f, fgA = 1.0f,
-                                lightIntensity = 1.6f,
-                                edgeFlag = 1.0f,
-                                edgeStrength = 1.5f,
-                                glow = 1.0f
-                            )
-                        }
-                    }
-
                     // Render Enemies on this tile
-                    snap.enemies.filter { it.isAlive && it.x.toInt() == c && it.y.toInt() == r }.forEach { enemy ->
+                    for (enemy in snap.enemies) {
+                        if (!enemy.isAlive || enemy.x.toInt() != c || enemy.y.toInt() != r) continue
                         val enemyLighting = lightMapBuffer.sampleInterpolatedLighting(
                             gridX = enemy.x,
                             gridY = enemy.y,
@@ -703,7 +657,7 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
 
         // Finalize geometry back-buffer and atomic swap to front buffer
         characterBuffer.finishWrite()
-        subPixelBuffer.finishWrite()
+        if (snap.enableSubPixel) subPixelBuffer.finishWrite()
     }
 
     /**
@@ -846,302 +800,137 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
         }
     }
 
+    // The art pass shares a single atlas and one batched vertex stream.
+    private fun worldArt(gx: Float, gy: Float, lighting: TileLighting, minLight: Float = 0.58f) =
+        IndustrialWorldArt(characterBuffer, gx, gy,
+            lighting.totalIntensity.coerceAtLeast(minLight),
+            (lighting.colorR / 255f).coerceAtLeast(0.45f),
+            (lighting.colorG / 255f).coerceAtLeast(0.45f),
+            (lighting.colorB / 255f).coerceAtLeast(0.45f))
+
     private fun renderIsoTileGl(
-        tile: TileType,
-        gridX: Int,
-        gridY: Int,
-        centerX: Float,
-        centerY: Float,
-        camX: Float,
-        camY: Float,
-        zoom: Float,
-        lighting: TileLighting,
-        isSelected: Boolean,
-        animTime: Float,
-        palette: Int
+        tile: TileType, gridX: Int, gridY: Int, centerX: Float, centerY: Float,
+        camX: Float, camY: Float, zoom: Float, lighting: TileLighting,
+        isSelected: Boolean, animTime: Float, palette: Int
     ) {
-        val (baseX, baseY) = characterBuffer.gridToIso(gridX.toFloat(), gridY.toFloat(), 0f, centerX, centerY, camX, camY, zoom)
-        if (baseX < -60f || baseX > surfaceWidth + 60f || baseY < -60f || baseY > surfaceHeight + 60f) return
+        // Positions are cell centers; the inverse projection selects their containing cell.
+        val gx = gridX + 0.5f
+        val gy = gridY + 0.5f
+        val (x, y) = characterBuffer.gridToIso(gx, gy, 0f, centerX, centerY, camX, camY, zoom)
+        val margin = (80f * zoom).coerceAtLeast(80f)
+        if (x < -margin || x > surfaceWidth + margin || y < -margin || y > surfaceHeight + margin) return
 
-        val lightR = lighting.colorR / 255f
-        val lightG = lighting.colorG / 255f
-        val lightB = lighting.colorB / 255f
-        val lightInt = lighting.totalIntensity
+        val hw = AsciiCharacterBuffer.TILE_WIDTH * 0.5f * zoom
+        val hh = AsciiCharacterBuffer.TILE_HEIGHT * 0.5f * zoom
+        val art = worldArt(gx, gy, lighting)
+        if (tile == TileType.WALL) {
+            art.wall(x, y, hw, hh, AsciiCharacterBuffer.WALL_HEIGHT * zoom, isSelected)
+            return
+        }
 
-        val halfW = 20f * zoom
-        val halfH = 14f * zoom
-
-        val gx = gridX.toFloat()
-        val gy = gridY.toFloat()
-
+        // Each ground slab is bounded by its four projected grid corners.
+        val variation = (gridX * 31 + gridY * 17) and 3
+        val floorColor = when (variation) {
+            0 -> 0x47565D
+            1 -> 0x4D5B61
+            2 -> 0x46545B
+            else -> 0x505E65
+        }
+        art.diamond(x, y, hw, hh, if (isSelected) 0xE4BB60 else 0x202B31)
+        art.diamond(x, y, hw - 1.8f * zoom, hh - 1f * zoom, floorColor)
         when (tile) {
-            TileType.WALL -> {
-                val (topX, topY) = characterBuffer.gridToIso(gx, gy, 1.0f, centerX, centerY, camX, camY, zoom)
-
-                // Wall Base / Pillars
-                characterBuffer.pushCharCell(
-                    cx = baseX, cy = baseY,
-                    halfW = halfW, halfH = halfH, z = 0f,
-                    char = '#',
-                    fgR = 0.35f, fgG = 0.38f, fgB = 0.45f, fgA = 1.0f,
-                    bgR = 0.08f, bgG = 0.09f, bgB = 0.12f, bgA = 0.9f,
-                    lightIntensity = lightInt * 0.75f,
-                    tintR = lightR, tintG = lightG, tintB = lightB,
-                    gridX = gx, gridY = gy
-                )
-
-                // Wall Top Facet
-                characterBuffer.pushCharCell(
-                    cx = topX, cy = topY,
-                    halfW = halfW, halfH = halfH, z = 1.0f,
-                    char = '#',
-                    fgR = 0.65f, fgG = 0.70f, fgB = 0.85f, fgA = 1.0f,
-                    bgR = 0.15f, bgG = 0.18f, bgB = 0.24f, bgA = 0.95f,
-                    lightIntensity = lightInt,
-                    tintR = lightR, tintG = lightG, tintB = lightB,
-                    gridX = gx, gridY = gy
-                )
-            }
             TileType.FLOOR -> {
-                // Adaptive Wall Ambient Occlusion Shadow on floor adjacent to walls
-                val map = currentSnapshot.mapGrid
-                val hasNorthWall = gridY > 0 && gridY - 1 < map.size && map[gridY - 1].getOrNull(gridX) == TileType.WALL
-                val hasWestWall = gridX > 0 && gridY < map.size && map[gridY].getOrNull(gridX - 1) == TileType.WALL
-                val hasWallContact = hasNorthWall || hasWestWall
-
-                val char = if (isSelected) '+' else '.'
-                val (fgR, fgG, fgB) = if (isSelected) {
-                    Triple(1.0f, 0.85f, 0.2f)
-                } else if (hasWallContact) {
-                    Triple(0.25f, 0.28f, 0.35f) // Darker ambient contact shadow near wall
-                } else {
-                    Triple(0.40f, 0.45f, 0.52f)
+                // A sparse industrial fastener/seam motif and subtle engagement marks.
+                if (variation == 0) art.glyph(x, y + 2f * zoom, 6f * zoom, 4f * zoom, '-', 0x74858B, 0.48f)
+                val dx = gx - camX
+                val dy = gy - camY
+                val dist2 = dx * dx + dy * dy
+                if (dist2 in 10.3f..14.5f) {
+                    art.glyph(x, y - 2f * zoom, 5f * zoom, 4f * zoom, '.', 0x71B8B1, 0.7f)
                 }
-                val bgA = if (isSelected) 0.35f else 0.0f
-                val effectiveLight = if (hasWallContact) lightInt * 0.72f else lightInt
-
-                characterBuffer.pushCharCell(
-                    cx = baseX, cy = baseY,
-                    halfW = halfW, halfH = halfH, z = 0f,
-                    char = char,
-                    fgR = fgR, fgG = fgG, fgB = fgB, fgA = 0.85f,
-                    bgR = 0.9f, bgG = 0.7f, bgB = 0.1f, bgA = bgA,
-                    lightIntensity = effectiveLight,
-                    dither = 1.0f,
-                    tintR = lightR, tintG = lightG, tintB = lightB,
-                    gridX = gx, gridY = gy
-                )
             }
             TileType.TOXIC_POOL -> {
-                // Animated chemical fluid wave
-                val pulse = sin(animTime * 4.0f + gridX + gridY) * 0.15f + 0.85f
-                characterBuffer.pushCharCell(
-                    cx = baseX, cy = baseY,
-                    halfW = halfW, halfH = halfH, z = 0f,
-                    char = '~',
-                    fgR = 0.15f, fgG = 1.0f, fgB = 0.35f, fgA = 1.0f,
-                    bgR = 0.05f, bgG = 0.25f, bgB = 0.08f, bgA = 0.75f,
-                    lightIntensity = lightInt * pulse,
-                    glow = 1.0f,
-                    wave = 1.0f,
-                    tintR = 0.2f, tintG = 1.0f, tintB = 0.4f,
-                    gridX = gx, gridY = gy
-                )
+                art.diamond(x, y, hw * 0.90f, hh * 0.87f, 0x163B2A)
+                art.diamond(x, y, hw * 0.75f, hh * 0.66f, 0x37844D)
+                val pulse = sin(animTime * 4f + gridX + gridY) * 0.2f + 0.8f
+                art.glyph(x, y + 2f * zoom, 19f * zoom, 9f * zoom, '~', 0x9BE86A, pulse, true)
             }
             TileType.EXTRACTION_LIFT -> {
-                characterBuffer.pushCharCell(
-                    cx = baseX, cy = baseY,
-                    halfW = halfW, halfH = halfH, z = 0.1f,
-                    char = '=',
-                    fgR = 1.0f, fgG = 0.90f, fgB = 0.25f, fgA = 1.0f,
-                    bgR = 0.25f, bgG = 0.20f, bgB = 0.05f, bgA = 0.85f,
-                    lightIntensity = lightInt,
-                    glow = 1.0f,
-                    tintR = 1.0f, tintG = 0.9f, tintB = 0.3f,
-                    gridX = gx, gridY = gy
-                )
+                art.diamond(x, y, hw * 0.91f, hh * 0.89f, 0xBA8B38)
+                art.diamond(x, y, hw * 0.73f, hh * 0.67f, 0x303F47)
+                art.glyph(x, y + 3f * zoom, 11f * zoom, 14f * zoom, '^', 0xFAD476, 1f, true)
             }
             TileType.DOOR -> {
-                characterBuffer.pushCharCell(
-                    cx = baseX, cy = baseY,
-                    halfW = halfW, halfH = halfH, z = 0.5f,
-                    char = '+',
-                    fgR = 0.85f, fgG = 0.65f, fgB = 0.25f, fgA = 1.0f,
-                    bgR = 0.18f, bgG = 0.12f, bgB = 0.05f, bgA = 0.8f,
-                    lightIntensity = lightInt,
-                    tintR = lightR, tintG = lightG, tintB = lightB,
-                    gridX = gx, gridY = gy
-                )
+                // Frame with a visible opening rather than an opaque symbol block.
+                art.diamond(x, y, hw * 0.87f, hh * 0.74f, 0x514634)
+                art.rect(x - 14f * zoom, y - 14f * zoom, 3f * zoom, 17f * zoom, 0x987644)
+                art.rect(x + 14f * zoom, y - 14f * zoom, 3f * zoom, 17f * zoom, 0x6E5639)
+                art.rect(x, y - 30f * zoom, 17f * zoom, 3f * zoom, 0xB2A17B)
+                art.rect(x + 12f * zoom, y - 28f * zoom, 2f * zoom, 2f * zoom, 0xF5C75B)
             }
             TileType.INTERACTIVE -> {
-                // Pulsing world prop (terminal / locker / switch / beacon)
-                val pulse = sin(animTime * 5.0f + gridX * 0.7f + gridY * 0.3f) * 0.25f + 0.9f
-                val glyph = when {
-                    // Visual variety by position is handled by tint; use a generic console glyph
-                    (gridX + gridY) % 2 == 0 -> '⌧'
-                    else -> '▣'
+                val prop = currentSnapshot.interactiveObjects[gridX to gridY]
+                val glyph = when (prop?.type) {
+                    InteractiveObjectType.TERMINAL -> IndustrialGlyphs.TERMINAL
+                    InteractiveObjectType.LOCKER -> IndustrialGlyphs.LOCKER
+                    InteractiveObjectType.SWITCH -> IndustrialGlyphs.SWITCH
+                    InteractiveObjectType.BEACON -> IndustrialGlyphs.BEACON
+                    InteractiveObjectType.MERCHANT -> IndustrialGlyphs.VENDOR
+                    InteractiveObjectType.ZONE_EXIT -> IndustrialGlyphs.GATE
+                    null -> IndustrialGlyphs.TERMINAL
                 }
-                characterBuffer.pushCharCell(
-                    cx = baseX, cy = baseY,
-                    halfW = halfW, halfH = halfH, z = 0.35f,
-                    char = glyph,
-                    fgR = 0.4f, fgG = 0.95f, fgB = 1.0f, fgA = 1.0f,
-                    bgR = 0.05f, bgG = 0.20f, bgB = 0.24f, bgA = 0.8f,
-                    lightIntensity = lightInt * pulse,
-                    glow = 1.0f,
-                    tintR = 0.4f, tintG = 0.95f, tintB = 1.0f,
-                    gridX = gx, gridY = gy
-                )
+                val color = when {
+                    prop?.locked == true -> 0xDAAA52
+                    prop?.isUsed == true -> 0x829494
+                    prop?.type == InteractiveObjectType.BEACON -> 0xA6EC70
+                    else -> 0x6BBFBA
+                }
+                art.diamond(x, y, hw * 0.59f, hh * 0.60f, 0x151E24)
+                art.glyph(x, y - 15f * zoom, 15f * zoom, 18f * zoom, glyph, color, 1f, true)
             }
+            TileType.WALL -> Unit
         }
     }
 
     private fun renderPlayerGl(
-        player: Player,
-        centerX: Float,
-        centerY: Float,
-        zoom: Float,
-        lighting: TileLighting,
-        animTime: Float,
-        palette: Int
+        player: Player, centerX: Float, centerY: Float, zoom: Float,
+        lighting: TileLighting, animTime: Float, palette: Int
     ) {
-        val (isoX, isoY) = characterBuffer.gridToIso(player.x, player.y, 0.45f, centerX, centerY, player.x, player.y, zoom)
+        val (x, y) = characterBuffer.gridToIso(player.x, player.y, 0f, centerX, centerY, player.x, player.y, zoom)
+        val art = worldArt(player.x, player.y, lighting, 1.1f)
+        art.diamond(x, y, 17f * zoom, 7f * zoom, 0x0F171A, 0.84f)
+        art.glyph(x, y - 18f * zoom, 15f * zoom, 20f * zoom, IndustrialGlyphs.PLAYER, 0xD1DDE0, 1f, true)
+        art.glyph(x, y - 18f * zoom, 15f * zoom, 20f * zoom, IndustrialGlyphs.VISOR, 0x56E3D2, 1f, true)
 
-        // Contact Ground Shadow
-        val (shadowX, shadowY) = characterBuffer.gridToIso(player.x, player.y, 0.02f, centerX, centerY, player.x, player.y, zoom)
-        characterBuffer.pushCharCell(
-            cx = shadowX, cy = shadowY + 6f * zoom,
-            halfW = 16f * zoom, halfH = 8f * zoom, z = 0.02f,
-            char = '*',
-            fgR = 0.0f, fgG = 0.0f, fgB = 0.0f, fgA = 0.45f
-        )
-
-        // Player ASCII Sprite '@'
-        val lightR = lighting.colorR / 255f
-        val lightG = lighting.colorG / 255f
-        val lightB = lighting.colorB / 255f
-
-        characterBuffer.pushCharCell(
-            cx = isoX, cy = isoY - 6f * zoom,
-            halfW = 16f * zoom, halfH = 20f * zoom, z = 0.45f,
-            char = '@',
-            fgR = 0.31f, fgG = 0.82f, fgB = 0.77f, fgA = 1.0f, // Immersive Teal
-            bgR = 0.05f, bgG = 0.15f, bgB = 0.14f, bgA = 0.75f,
-            lightIntensity = 1.25f,
-            glow = 1.0f,
-            tintR = lightR, tintG = lightG, tintB = lightB,
-            gridX = player.x, gridY = player.y
-        )
-
-        // Directional Flashlight Cone Ray in Front of Player
+        // A small directional marker on the current tile shows torch heading without covering equipment.
         val rad = Math.toRadians(player.angleDegrees.toDouble())
-        val coneTargetX = player.x + sin(rad).toFloat() * 1.5f
-        val coneTargetY = player.y - cos(rad).toFloat() * 1.5f
-        val (coneIsoX, coneIsoY) = characterBuffer.gridToIso(coneTargetX, coneTargetY, 0.2f, centerX, centerY, player.x, player.y, zoom)
-
-        characterBuffer.pushCharCell(
-            cx = coneIsoX, cy = coneIsoY,
-            halfW = 8f * zoom, halfH = 8f * zoom, z = 0.2f,
-            char = '>',
-            fgR = 0.85f, fgG = 0.95f, fgB = 1.0f, fgA = 0.65f,
-            lightIntensity = 1.5f,
-            tintR = 0.85f, tintG = 0.95f, tintB = 1.0f,
-            gridX = coneTargetX, gridY = coneTargetY
-        )
+        val (fx, fy) = characterBuffer.gridToIso(player.x + sin(rad).toFloat() * 0.4f,
+            player.y - cos(rad).toFloat() * 0.4f, 0f, centerX, centerY, player.x, player.y, zoom)
+        art.diamond(fx, fy + 4f * zoom, 3f * zoom, 1.5f * zoom, 0x8DECE0, 0.9f)
     }
 
     private fun renderEnemyGl(
-        enemy: Enemy,
-        centerX: Float,
-        centerY: Float,
-        camX: Float,
-        camY: Float,
-        zoom: Float,
-        lighting: TileLighting,
-        isSelected: Boolean,
-        animTime: Float,
-        palette: Int
+        enemy: Enemy, centerX: Float, centerY: Float, camX: Float, camY: Float,
+        zoom: Float, lighting: TileLighting, isSelected: Boolean, animTime: Float, palette: Int
     ) {
-        val (isoX, isoY) = characterBuffer.gridToIso(enemy.x, enemy.y, 0.42f, centerX, centerY, camX, camY, zoom)
-        if (isoX < -40f || isoX > surfaceWidth + 40f || isoY < -40f || isoY > surfaceHeight + 40f) return
-
-        // Directional Contact Ground Shadow beneath Enemy
-        val (shadowX, shadowY) = characterBuffer.gridToIso(enemy.x, enemy.y, 0.02f, centerX, centerY, camX, camY, zoom)
-        characterBuffer.pushCharCell(
-            cx = shadowX, cy = shadowY + 6f * zoom,
-            halfW = 15f * zoom, halfH = 7f * zoom, z = 0.02f,
-            char = '*',
-            fgR = 0.0f, fgG = 0.0f, fgB = 0.0f, fgA = 0.40f
-        )
-
-        val lightR = lighting.colorR / 255f
-        val lightG = lighting.colorG / 255f
-        val lightB = lighting.colorB / 255f
-        val lightInt = lighting.totalIntensity
-
-        val char = enemy.asciiGlyph
-
-        val (fgR, fgG, fgB) = Triple(0.92f, 0.35f, 0.25f) // Wasteland Hostile Red
-
-        characterBuffer.pushCharCell(
-            cx = isoX, cy = isoY - 6f * zoom,
-            halfW = 16f * zoom,
-            halfH = 18f * zoom,
-            z = 0.42f,
-            char = char,
-            fgR = fgR, fgG = fgG, fgB = fgB, fgA = 1.0f,
-            bgR = if (isSelected) 0.5f else 0.15f,
-            bgG = if (isSelected) 0.1f else 0.02f,
-            bgB = if (isSelected) 0.1f else 0.02f,
-            bgA = if (isSelected) 0.85f else 0.6f,
-            lightIntensity = lightInt,
-            glow = if (isSelected) 1.0f else 0.0f,
-            tintR = lightR, tintG = lightG, tintB = lightB,
-            gridX = enemy.x, gridY = enemy.y
-        )
-
-        // Health Bar Indicator above Enemy
-        val healthPct = (enemy.hp.toFloat() / enemy.maxHp.toFloat()).coerceIn(0f, 1f)
-        val barW = 28f * zoom
-        val barH = 4f * zoom
-        val barY = isoY - 26f * zoom
-
-        characterBuffer.pushCharCell(
-            cx = isoX, cy = barY,
-            halfW = barW * 0.5f, halfH = barH * 0.5f, z = 0.5f,
-            char = '=',
-            fgR = if (healthPct > 0.4f) 0.2f else 0.9f,
-            fgG = if (healthPct > 0.4f) 0.9f else 0.2f,
-            fgB = 0.2f,
-            fgA = 0.8f,
-            bgR = 0.1f, bgG = 0.1f, bgB = 0.1f, bgA = 0.8f
-        )
-    }
-
-    private fun renderEngagementRing(
-        centerX: Float,
-        centerY: Float,
-        playerX: Float,
-        playerY: Float,
-        zoom: Float,
-        palette: Int
-    ) {
-        val radiusTiles = 3.5f
-        val segments = 24
-        val step = (2 * Math.PI) / segments
-
-        for (i in 0 until segments) {
-            val angle = i * step
-            val gX = playerX + (cos(angle) * radiusTiles).toFloat()
-            val gY = playerY + (sin(angle) * radiusTiles).toFloat()
-            val (isoX, isoY) = characterBuffer.gridToIso(gX, gY, 0.01f, centerX, centerY, playerX, playerY, zoom)
-
-            characterBuffer.pushCharCell(
-                cx = isoX, cy = isoY,
-                halfW = 3.5f * zoom, halfH = 3.5f * zoom, z = 0.01f,
-                char = '.',
-                fgR = 0.31f, fgG = 0.82f, fgB = 0.77f, fgA = 0.40f
-            )
+        val (x, y) = characterBuffer.gridToIso(enemy.x, enemy.y, 0f, centerX, centerY, camX, camY, zoom)
+        val margin = (60f * zoom).coerceAtLeast(60f)
+        if (x < -margin || x > surfaceWidth + margin || y < -margin || y > surfaceHeight + margin) return
+        val art = worldArt(enemy.x, enemy.y, lighting, 0.85f)
+        art.diamond(x, y, 17f * zoom, 7f * zoom, if (isSelected) 0xBC903D else 0x15191C, 0.9f)
+        art.glyph(x, y - 16f * zoom, 15f * zoom, 19f * zoom,
+            if (enemy.isAlly) IndustrialGlyphs.PLAYER else IndustrialGlyphs.HOSTILE,
+            if (enemy.isAlly) 0x70C5CF else 0xD88262, 1f, true)
+        // The original type glyph remains visible as a small unit emblem.
+        art.glyph(x, y - 16f * zoom, 6f * zoom, 6f * zoom, enemy.asciiGlyph, 0x243039)
+        val health = (enemy.hp.toFloat() / enemy.maxHp.coerceAtLeast(1)).coerceIn(0f, 1f)
+        if (health < 1f || isSelected) {
+            val width = 28f * zoom
+            val barY = y - 39f * zoom
+            art.rect(x, barY, width * 0.5f, 2.5f * zoom, 0x182128)
+            val fillWidth = width * health
+            if (fillWidth > 0f) art.rect(x - width * 0.5f + fillWidth * 0.5f, barY,
+                fillWidth * 0.5f, 1.5f * zoom, if (health > 0.4f) 0x79CB83 else 0xE27954)
         }
     }
 

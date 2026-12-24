@@ -13,12 +13,20 @@ object FontAtlasGenerator {
         'Y', 'Z', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'p',
         'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', '!', '?', '/', '\\', '|', '<',
         '>', '(', ')', '[', ']', '{', '}', '^', '_', '~', '`', '\'', '"', ';', ','
-    )
+    ) + listOf(IndustrialGlyphs.PLAYER, IndustrialGlyphs.VISOR, IndustrialGlyphs.HOSTILE, IndustrialGlyphs.TERMINAL, IndustrialGlyphs.LOCKER, IndustrialGlyphs.SWITCH, IndustrialGlyphs.BEACON, IndustrialGlyphs.VENDOR, IndustrialGlyphs.GATE, IndustrialGlyphs.SHADOW)
+
+    private val indexByChar = asciiChars.withIndex().associate { it.value to it.index }
+    private val fallbackIndex = indexByChar.getValue('?')
+    private val atlasUvs = Array(256) { idx ->
+        val col = idx % 16
+        val row = idx / 16
+        floatArrayOf(col / 16f, row / 16f, (col + 1) / 16f, (row + 1) / 16f)
+    }
 
     val charIndexMap = IntArray(256) { idx ->
         val ch = idx.toChar()
         val listIdx = asciiChars.indexOf(ch)
-        if (listIdx >= 0) listIdx else (idx % 95 + 32)
+        if (listIdx >= 0) listIdx else fallbackIndex
     }
 
     val glyphUvs = Array(256) { idx ->
@@ -37,16 +45,14 @@ object FontAtlasGenerator {
      * Returns UV coordinates [uMin, vMin, uMax, vMax] for an ASCII character.
      */
     fun getGlyphUv(char: Char): FloatArray {
-        val code = char.code and 0xFF
-        return glyphUvs[code]
+        return atlasUvs[getGlyphIndex(char)]
     }
 
     /**
      * Returns the 0..255 index of the glyph in the 16x16 font atlas.
      */
     fun getGlyphIndex(char: Char): Int {
-        val code = char.code and 0xFF
-        return charIndexMap[code]
+        return indexByChar[char] ?: fallbackIndex
     }
 
     /**
@@ -56,6 +62,16 @@ object FontAtlasGenerator {
     private fun getGlyph8x8Pattern(ch: Char): LongArray {
         // Each entry is 8 rows, each row is an 8-bit mask (0..255)
         return when (ch) {
+            IndustrialGlyphs.PLAYER -> longArrayOf(0x18, 0x3C, 0x3C, 0x7E, 0xFF, 0x7E, 0x24, 0x66)
+            IndustrialGlyphs.VISOR -> longArrayOf(0x00, 0x00, 0x3C, 0x00, 0x18, 0x00, 0x00, 0x00)
+            IndustrialGlyphs.HOSTILE -> longArrayOf(0x24, 0x7E, 0x3C, 0xFF, 0xDB, 0x7E, 0x66, 0xC3)
+            IndustrialGlyphs.TERMINAL -> longArrayOf(0x3C, 0x7E, 0x66, 0x7E, 0x3C, 0x18, 0x3C, 0x7E)
+            IndustrialGlyphs.LOCKER -> longArrayOf(0x7E, 0x42, 0x5A, 0x5A, 0x42, 0x5A, 0x42, 0x7E)
+            IndustrialGlyphs.SWITCH -> longArrayOf(0x3C, 0x42, 0x5A, 0x18, 0x18, 0x18, 0x3C, 0x00)
+            IndustrialGlyphs.BEACON -> longArrayOf(0x18, 0x5A, 0x24, 0x18, 0x18, 0x3C, 0x7E, 0x00)
+            IndustrialGlyphs.VENDOR -> longArrayOf(0x7E, 0xDB, 0xFF, 0x81, 0xBD, 0xBD, 0x81, 0xFF)
+            IndustrialGlyphs.GATE -> longArrayOf(0x7E, 0xC3, 0x99, 0xBD, 0x99, 0x81, 0x81, 0xFF)
+            IndustrialGlyphs.SHADOW -> longArrayOf(0x00, 0x00, 0x3C, 0x7E, 0xFF, 0x7E, 0x3C, 0x00)
             ' ' -> longArrayOf(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
             '.' -> longArrayOf(0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00)
             ':' -> longArrayOf(0x00, 0x18, 0x18, 0x00, 0x00, 0x18, 0x18, 0x00)
@@ -160,7 +176,7 @@ object FontAtlasGenerator {
      * Procedurally generated in pure memory with zero Android graphics/ashmem allocations.
      * Returns the OpenGL ES 2.0 Texture Handle.
      */
-    fun createFontAtlasTexture(): Int {
+    internal fun buildAtlasRgba(): ByteArray {
         val atlasSize = 256
         val cellSize = 16
 
@@ -200,6 +216,12 @@ object FontAtlasGenerator {
             }
         }
 
+        return rawGrid
+    }
+
+    fun createFontAtlasTexture(): Int {
+        val atlasSize = 256
+        val rawGrid = buildAtlasRgba()
         val byteBuffer = ByteBuffer.allocateDirect(rawGrid.size).order(ByteOrder.nativeOrder())
         byteBuffer.put(rawGrid)
         byteBuffer.position(0)

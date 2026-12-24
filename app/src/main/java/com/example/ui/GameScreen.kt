@@ -148,6 +148,7 @@ fun GameScreen(viewModel: GameViewModel) {
                             player = uiState.player,
                             enemies = uiState.activeEnemies,
                             lightSources = uiState.lightSources,
+                            interactiveObjects = uiState.interactiveObjects,
                             selectedTile = uiState.selectedTile,
                             discoveredTiles = uiState.discoveredTiles,
                             floatingTexts = uiState.floatingTexts,
