@@ -48,4 +48,43 @@ object MapConnectivity {
                 directions.count { (dx, dy) -> (x + dx to y + dy) in safe } >= 3
         }
     }
+
+    /** Shortest safe cardinal route through known cells, excluding touch-blocking props and hostiles. */
+    fun shortestPath(
+        grid: List<List<TileType>>,
+        start: Pair<Int, Int>,
+        goals: Set<Pair<Int, Int>>,
+        discovered: Set<Pair<Int, Int>>,
+        blocked: Set<Pair<Int, Int>> = emptySet()
+    ): List<Pair<Int, Int>> {
+        val allowed = ((safeCells(grid) intersect discovered) - blocked) + start
+        val previous = mutableMapOf<Pair<Int, Int>, Pair<Int, Int>?>()
+        previous[start] = null
+        val queue = ArrayDeque<Pair<Int, Int>>()
+        queue.add(start)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (current in goals) {
+                val path = mutableListOf<Pair<Int, Int>>()
+                var step: Pair<Int, Int>? = current
+                while (step != null && step != start) {
+                    path.add(step)
+                    step = previous[step]
+                }
+                return path.asReversed()
+            }
+            for ((dx, dy) in directions) {
+                val next = (current.first + dx) to (current.second + dy)
+                if (next in allowed && next !in previous) {
+                    previous[next] = current
+                    queue.addLast(next)
+                }
+            }
+        }
+        return emptyList()
+    }
+
+    /** Screen arrows mapped onto the two projected isometric grid axes. */
+    fun screenDirection(dx: Int, dy: Int): Pair<Int, Int> =
+        (dx + dy).coerceIn(-1, 1) to (dy - dx).coerceIn(-1, 1)
 }

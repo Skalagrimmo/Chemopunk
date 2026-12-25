@@ -111,7 +111,10 @@ data class GameUiState(
     val floatingTexts: List<FloatingText> = emptyList(),
     val audioProfile: AmbientAudioProfile = AmbientAudioProfile(),
     val isGameOver: Boolean = false,
-    val isVictory: Boolean = false
+    val isVictory: Boolean = false,
+    val clearedZoneIds: Set<String> = emptySet(),
+    val walkingTo: Pair<Int, Int>? = null,
+    val isLoadingWorld: Boolean = false
 )
 
 enum class ViewMode {
@@ -141,6 +144,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private var parsedData: MarkdownParser.ParsedWorldData? = null
     private val npcStateMachineEngine = NpcStateMachineEngine()
     private var combatTurnJob: Job? = null
+    private var autoWalkJob: Job? = null
+    private var walkGeneration = 0
     private var defending = false
     private val lightingEngine = DynamicLightingEngine()
     val proceduralAudioManager = ProceduralAudioManager(viewModelScope)
@@ -253,18 +258,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
-        choose(candidates.lastIndex)?.let { zPos ->
-            if (zPos !in result.keys) {
-                mutable[zPos.second][zPos.first] = TileType.INTERACTIVE
-                result[zPos] = InteractiveObject(
-                    id = "io_zoneexit_${zPos.first}_${zPos.second}",
-                    type = InteractiveObjectType.ZONE_EXIT,
-                    x = zPos.first,
-                    y = zPos.second,
-                    description = "Zone transit gate. Step through to reach the next sector."
-                )
-            }
-        }
+        // Sector progression is handled by the extraction lift, not a second shortcut gate.
         return Pair(mutable.map { it.toList() }, result)
     }
 
@@ -538,9 +532,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private fun updateQuestsProgress(state: GameUiState): List<Quest> {
         return state.quests.map { quest ->
             when (quest.id) {
-                "escape_sector_7" -> {
-                    val reached = state.isVictory
-                    val survived = state.player.hp > 0 && state.player.toxicity < 100
+                "escape_sector_7", "escape_sewers", "escape_surface" -> {
+                    val zoneId = when (quest.id) { "escape_sewers" -> "sewers"; "escape_surface" -> "surface"; else -> "sector7" }
+                    val reached = zoneId in state.clearedZoneIds || (state.isVictory && state.currentZoneId == zoneId)
+                    val survived = reached || (state.player.hp > 0 && state.player.toxicity < state.player.maxToxicity)
                     val objectives = quest.objectives.map { obj ->
                         when (obj.id) {
                             "reach_lift" -> obj.copy(isCompleted = reached)
@@ -646,8 +641,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 logs.add(CombatLogEntry("☉ Rescue beacon activated! Extraction forces have been signaled."))
                 val companions = state.companions
                 val player = state.player
-                val allyX = (player.x + 1).coerceAtLeast(0f)
-                val updatedCompanions = if (companions.none { it.id == "vex" }) {
+                val playerCell = player.x.toInt() to player.y.toInt()
+                val occupied = state.activeEnemies.filter { it.isAlive }.map { it.x.toInt() to it.y.toInt() }.toSet()
+                val allyCell = MapConnectivity.reachable(grid, playerCell)
+                    .filter { it != playerCell && it !in occupied && grid[it.second][it.first] == TileType.FLOOR }
+                    .minByOrNull { kotlin.math.abs(it.first - playerCell.first) + kotlin.math.abs(it.second - playerCell.second) }
+                val updatedCompanions = if (companions.none { it.id == "vex" } && allyCell != null) {
                     logs.add(CombatLogEntry("⚑ Vex, a discharged extraction trooper, joins your squad.", isHeal = true))
                     val allyToken = com.example.data.Enemy(
                         id = "vex",
@@ -660,8 +659,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         asciiGlyph = 'V',
                         expReward = 0,
                         lootItemId = null,
-                        x = allyX,
-                        y = player.y,
+                        x = allyCell.first + 0.5f,
+                        y = allyCell.second + 0.5f,
                         isAlive = true,
                         state = NpcState.PATROL,
                         isAlly = true
@@ -675,7 +674,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 } else {
-                    logs.add(CombatLogEntry("⚑ Vex is already with your squad."))
+                    logs.add(CombatLogEntry(if (companions.any { it.id == "vex" }) "Vex is already with your squad." else "No safe landing tile for rescue trooper."))
                     _uiState.update { it.copy(discoveredTiles = revealed, companions = companions, combatLogs = logs) }
                 }
                 spawnFloatingText("BEACON ONLINE", obj.x.toFloat(), obj.y.toFloat(), 0xFF4FD1C5)
@@ -685,12 +684,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             InteractiveObjectType.ZONE_EXIT -> {
-                val cur = _uiState.value.currentZoneId
-                val idx = ZONE_ORDER.indexOf(cur).coerceAtLeast(0)
-                val next = ZONE_ORDER[(idx + 1) % ZONE_ORDER.size]
-                logs.add(CombatLogEntry("⏏ Stepped through the transit gate toward the next sector..."))
-                _uiState.update { it.copy(combatLogs = logs) }
-                travelToZone(next)
+                combatNotice("Find the extraction lift to leave this sector.")
                 return
             }
         }
@@ -814,9 +808,33 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val ZONE_ORDER = listOf("sector7", "sewers", "surface")
 
-    /** Transition to another zone, scaling remaining hostiles & dimming lights to match difficulty. */
+    fun nextSectorId(zoneId: String): String? =
+        ZONE_ORDER.indexOf(zoneId).takeIf { it >= 0 }?.let { ZONE_ORDER.getOrNull(it + 1) }
+
+    fun sectorLabel(zoneId: String): String = ZONES[zoneId]?.name ?: zoneId
+
+    private fun completeSector() {
+        val state = _uiState.value
+        if (state.isGameOver || state.isVictory || state.turnQueueState.isCombatActive) return
+        val player = state.player
+        if (state.mapGrid.getOrNull(player.y.toInt())?.getOrNull(player.x.toInt()) != TileType.EXTRACTION_LIFT) return
+        val cleared = state.copy(isVictory = true, clearedZoneIds = state.clearedZoneIds + state.currentZoneId)
+        cancelAutoWalk()
+        _uiState.update { cleared.copy(walkingTo = null, selectedTile = null,
+            quests = updateQuestsProgress(cleared),
+            combatLogs = (cleared.combatLogs + CombatLogEntry("Extraction reached: ${sectorLabel(cleared.currentZoneId)}.")).takeLast(200)) }
+    }
+
+    fun continueToNextSector() {
+        val state = _uiState.value
+        if (!state.isVictory || state.isGameOver || state.isLoadingWorld) return
+        nextSectorId(state.currentZoneId)?.let(::travelToZone)
+    }
+
+    /** Transition to a procedural zone while carrying the current character and inventory forward. */
     fun travelToZone(zoneId: String) {
         val zone = ZONES[zoneId] ?: return
+        if (_uiState.value.isGameOver || _uiState.value.isLoadingWorld || zoneId == _uiState.value.currentZoneId || !zone.useProcedural) return
         resetMapCombat()
         val mult = zone.encounterMultiplier
 
@@ -853,7 +871,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     toxicityDamage = (3 * mult).toInt(),
                     asciiGlyph = glyph,
                     expReward = (15 * mult).toInt(),
-                    lootItemId = null,
+                    lootItemId = when (glyph) { 'S' -> "anti_toxin"; 'D' -> "hyper_stim"; else -> "hazmat_vest" },
                     x = ex,
                     y = ey,
                     isAlive = true,
@@ -891,13 +909,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 x = procResult.playerStart.first,
                 y = procResult.playerStart.second
             )
-            val allyTokens = _uiState.value.companions.map { c ->
+            val occupied = scaledEnemies.map { it.x.toInt() to it.y.toInt() }.toSet()
+            val startCell = currentPlayer.x.toInt() to currentPlayer.y.toInt()
+            val allyCells = MapConnectivity.reachable(procResult.grid, startCell)
+                .filter { it != startCell && it !in occupied && gridWithObjects[it.second][it.first] == TileType.FLOOR }
+                .sortedBy { kotlin.math.abs(it.first - startCell.first) + kotlin.math.abs(it.second - startCell.second) }
+            val allyTokens = _uiState.value.companions.mapIndexedNotNull { index, c ->
+                val cell = allyCells.getOrNull(index) ?: return@mapIndexedNotNull null
                 Enemy(
                     id = c.id, name = c.name, hp = c.hp, maxHp = c.maxHp,
                     attack = c.attack, armor = 4, toxicityDamage = 0,
                     asciiGlyph = 'V', expReward = 0, lootItemId = null,
-                    x = (currentPlayer.x + 1).coerceAtLeast(0f),
-                    y = currentPlayer.y,
+                    x = cell.first + 0.5f,
+                    y = cell.second + 0.5f,
                     isAlive = true, state = NpcState.PATROL, isAlly = true
                 )
             }
@@ -912,46 +936,27 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     player = currentPlayer,
                     currentZoneId = zoneId,
+                    isVictory = false,
+                    isGameOver = false,
+                    activeModal = ActiveModal.NONE,
+                    currentViewMode = ViewMode.ISOMETRIC_WORLD,
+                    floatingTexts = emptyList(),
+                    screenShakeIntensity = 0f,
+                    screenShakeStartTime = 0L,
                     activeEnemies = allEnemies,
                     turnQueueState = initialQueue,
                     mapGrid = gridWithObjects,
                     lightSources = tintedLights,
                     discoveredTiles = newDiscovered,
                     interactiveObjects = interactiveObjectsMap,
+                    quests = if (it.quests.any { q -> q.id == "escape_$zoneId" }) it.quests else it.quests + Quest(
+                        id = "escape_$zoneId", title = "Escape ${zone.name}", description = "Locate the extraction lift and survive the zone.",
+                        objectives = listOf(QuestObjective("reach_lift", "Reach the Extraction Lift"), QuestObjective("survive", "Survive"))),
                     combatLogs = it.combatLogs + CombatLogEntry("⏏ Zone transit engaged: ${zone.name}. Procedural layout generated. Threat level adjusted.")
                 )
             }
-        } else {
-            val scaled = _uiState.value.activeEnemies.map { e ->
-                if (e.isAlive) e.copy(
-                    hp = (e.hp * mult).toInt().coerceAtLeast(1),
-                    maxHp = (e.maxHp * mult).toInt().coerceAtLeast(1),
-                    attack = (e.attack * mult).toInt().coerceAtLeast(1)
-                ) else e
-            }
-            val tintedLights = _uiState.value.lightSources.map { l ->
-                l.copy(intensity = (l.intensity / kotlin.math.sqrt(mult.toDouble())).toFloat())
-            }
-            val allyTokens = _uiState.value.companions.map { c ->
-                Enemy(
-                    id = c.id, name = c.name, hp = c.hp, maxHp = c.maxHp,
-                    attack = c.attack, armor = 4, toxicityDamage = 0,
-                    asciiGlyph = 'V', expReward = 0, lootItemId = null,
-                    x = (_uiState.value.player.x + 1).coerceAtLeast(0f),
-                    y = _uiState.value.player.y,
-                    isAlive = true, state = NpcState.PATROL, isAlly = true
-                )
-            }
-            val allEnemies = scaled + allyTokens
-            _uiState.update {
-                it.copy(
-                    currentZoneId = zoneId,
-                    activeEnemies = allEnemies,
-                    lightSources = tintedLights,
-                    combatLogs = it.combatLogs + CombatLogEntry("⏏ Zone transit engaged: ${zone.name}. Threat level adjusted.")
-                )
-            }
         }
+        refreshAudioAtmosphere()
     }
 
     fun loadWorldFromMarkdown(
@@ -959,7 +964,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         assetFileName: String = "chemopank_world.md",
         encounterMultiplier: Float = 1.0f
     ) {
+        if (_uiState.value.isLoadingWorld) return
         resetMapCombat()
+        _uiState.update { it.copy(isLoadingWorld = true) }
         viewModelScope.launch {
             val data = parser.parseWorld(MarkdownParser.parseFromAssets(getApplication(), assetFileName).rawMarkdownText)
             parsedData = data
@@ -1070,6 +1077,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     player = player,
+                    isLoadingWorld = false,
+                    isGameOver = false,
+                    isVictory = false,
+                    currentViewMode = ViewMode.ISOMETRIC_WORLD,
+                    activeModal = ActiveModal.NONE,
                     currentStoryNode = startingNode,
                     currentStoryDocument = data.document,
                     currentStoryAssetFileName = assetFileName,
@@ -1177,6 +1189,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun movePlayerIsometric(dx: Int, dy: Int) {
+        cancelAutoWalk()
+        movePlayerStep(dx, dy)
+    }
+
+    private fun movePlayerStep(dx: Int, dy: Int) {
         if (!canUseWorldAction() || dx !in -1..1 || dy !in -1..1 || (dx == 0 && dy == 0)) return
         val p = _uiState.value.player
         val targetX = p.x + dx
@@ -1200,6 +1217,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleTileTap(gridX: Int, gridY: Int) {
+        cancelAutoWalk()
         if (!canUseWorldAction()) return
         val state = _uiState.value
         val grid = state.mapGrid
@@ -1233,6 +1251,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val adjacent = dx in -1..1 && dy in -1..1
         val interactive = state.interactiveObjects[pos]
         if (interactive != null && pos in state.discoveredTiles && adjacent) {
+            if (!MapCombatRules.lineOfSight(player.x.toInt(), player.y.toInt(), gridX, gridY, grid)) {
+                if (!state.turnQueueState.isCombatActive) startAutoWalk(pos)
+                return
+            }
             if (state.turnQueueState.isCombatActive) {
                 combatNotice("Equipment unavailable during combat")
             } else {
@@ -1242,16 +1264,96 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (adjacent && (dx != 0 || dy != 0)) {
+            if (!state.turnQueueState.isCombatActive && dx != 0 && dy != 0 &&
+                !MapCombatRules.lineOfSight(player.x.toInt(), player.y.toInt(), gridX, gridY, grid) &&
+                pos in state.discoveredTiles) {
+                startAutoWalk(pos)
+                return
+            }
             movePlayerIsometric(dx, dy)
             if (!_uiState.value.turnQueueState.isCombatActive) _uiState.update { it.copy(selectedTile = pos) }
         } else if (!state.turnQueueState.isCombatActive) {
             _uiState.update { it.copy(selectedTile = pos) }
+            if (pos in state.discoveredTiles) startAutoWalk(pos)
         }
+    }
+
+    fun cancelAutoWalk() {
+        walkGeneration++
+        autoWalkJob?.cancel()
+        autoWalkJob = null
+        if (_uiState.value.walkingTo != null) _uiState.update { it.copy(walkingTo = null) }
+    }
+
+    private fun startAutoWalk(destination: Pair<Int, Int>) {
+        val state = _uiState.value
+        if (state.turnQueueState.isCombatActive || !canUseWorldAction()) return
+        val start = state.player.x.toInt() to state.player.y.toInt()
+        val target = state.mapGrid.getOrNull(destination.second)?.getOrNull(destination.first) ?: return
+        if (target == TileType.WALL || target == TileType.TOXIC_POOL) return
+        val interact = destination in state.interactiveObjects
+        val goals = if (interact) MapConnectivity.directions.map { (dx, dy) ->
+            (destination.first + dx) to (destination.second + dy)
+        }.toSet() else setOf(destination)
+        val blocked = state.interactiveObjects.keys + state.activeEnemies.filter { it.isAlive && !it.isAlly }
+            .map { it.x.toInt() to it.y.toInt() }
+        val path = MapConnectivity.shortestPath(state.mapGrid, start, goals, state.discoveredTiles, blocked)
+        if (path.isEmpty()) {
+            if (start !in goals) combatNotice("No known safe route")
+            return
+        }
+        val token = ++walkGeneration
+        _uiState.update { it.copy(walkingTo = destination, selectedTile = destination) }
+        autoWalkJob = viewModelScope.launch {
+            try {
+                for (step in path) {
+                    delay(130)
+                    val before = _uiState.value
+                    if (token != walkGeneration || !canUseWorldAction() || before.turnQueueState.isCombatActive) break
+                    if (before.activeEnemies.any { it.isAlive && !it.isAlly && (it.x.toInt() to it.y.toInt()) == step }) break
+                    movePlayerStep(step.first - before.player.x.toInt(), step.second - before.player.y.toInt())
+                    val after = _uiState.value
+                    if (after.turnQueueState.isCombatActive || after.isGameOver || after.isVictory ||
+                        (after.player.x.toInt() to after.player.y.toInt()) != step) break
+                }
+            } finally {
+                if (token == walkGeneration) {
+                    _uiState.update { it.copy(walkingTo = null) }
+                    autoWalkJob = null
+                }
+            }
+        }
+    }
+
+    fun performContextAction() {
+        val state = _uiState.value
+        if (state.walkingTo != null) { cancelAutoWalk(); return }
+        if (!canUseWorldAction()) return
+        if (state.turnQueueState.isCombatActive) { attackCombatEnemy(); return }
+        val px = state.player.x.toInt()
+        val py = state.player.y.toInt()
+        fun adjacent(pos: Pair<Int, Int>) = kotlin.math.abs(pos.first - px) <= 1 &&
+            kotlin.math.abs(pos.second - py) <= 1 &&
+            MapCombatRules.lineOfSight(px, py, pos.first, pos.second, state.mapGrid)
+        val selected = state.selectedTile
+        if (selected != null && adjacent(selected) && selected in state.interactiveObjects) {
+            handleTileTap(selected.first, selected.second)
+            return
+        }
+        val enemy = state.activeEnemies.filter { it.isAlive && !it.isAlly &&
+            (it.x.toInt() to it.y.toInt()) in state.discoveredTiles && MapCombatRules.canAttack(state.player, it, state.mapGrid) }
+            .minByOrNull { MapCombatRules.distance(state.player, it) }
+        if (enemy != null) { handleTileTap(enemy.x.toInt(), enemy.y.toInt()); return }
+        val prop = state.interactiveObjects.keys.filter { it in state.discoveredTiles && adjacent(it) }
+            .minByOrNull { kotlin.math.abs(it.first - px) + kotlin.math.abs(it.second - py) }
+        if (prop != null) { handleTileTap(prop.first, prop.second); return }
+        if (selected != null && selected != (px to py)) handleTileTap(selected.first, selected.second)
+        else combatNotice("Tap a destination or nearby equipment")
     }
 
     private fun canUseWorldAction(): Boolean {
         val state = _uiState.value
-        return !state.isGameOver && !state.isVictory && state.activeModal == ActiveModal.NONE &&
+        return !state.isGameOver && !state.isVictory && !state.isLoadingWorld && state.activeModal == ActiveModal.NONE &&
             state.currentViewMode == ViewMode.ISOMETRIC_WORLD && MapCombatRules.playerCanAct(state.turnQueueState)
     }
 
@@ -1268,6 +1370,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun resetMapCombat() {
+        cancelAutoWalk()
         combatTurnJob?.cancel()
         combatTurnJob = null
         defending = false
@@ -1290,6 +1393,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     combatLogs = if (!it.isGameOver && !it.isVictory) (it.combatLogs + CombatLogEntry("Encounter ended.")).takeLast(200) else it.combatLogs) }
             }
             defending = false
+            if (!state.isGameOver && !state.isVictory) completeSector()
             return false
         }
         val target = living.firstOrNull { it.id == state.activeCombatEnemy?.id }
@@ -1326,6 +1430,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun waitTurn() {
+        cancelAutoWalk()
         if (!canUseWorldAction()) return
         val player = _uiState.value.player
         val logs = _uiState.value.combatLogs + CombatLogEntry("Turn skipped: Standing ground (Sensors active)...")
@@ -1917,10 +2022,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 // Check Extraction
-                if (tile == TileType.EXTRACTION_LIFT && !_uiState.value.turnQueueState.isCombatActive) {
-                    val finalQuests = updateQuestsProgress(_uiState.value.copy(isVictory = true))
-                    _uiState.update { it.copy(isVictory = true, quests = finalQuests) }
-                }
+                if (tile == TileType.EXTRACTION_LIFT) completeSector()
             }
         }
     }
@@ -2256,6 +2358,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Enter the on-map encounter once, without opening a modal or resetting an active round. */
     private fun engageHostiles(target: Enemy) {
+        cancelAutoWalk()
         val state = _uiState.value
         if (!canUseWorldAction() || target.isAlly || !target.isAlive) return
         if (state.turnQueueState.isCombatActive) { selectCombatTarget(target.id); return }
@@ -2633,6 +2736,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deployEmergencyFlare() {
+        cancelAutoWalk()
         if (!canUseWorldAction()) return
         val p = _uiState.value.player
         val flareId = "flare_${System.currentTimeMillis()}"
@@ -2692,6 +2796,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearSelectedTile() {
+        cancelAutoWalk()
         if (_uiState.value.turnQueueState.isCombatActive) return
         _uiState.update { it.copy(selectedTile = null) }
     }
@@ -2717,11 +2822,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setViewMode(mode: ViewMode) {
+        cancelAutoWalk()
         if (_uiState.value.turnQueueState.isCombatActive && mode != ViewMode.ISOMETRIC_WORLD) return
         _uiState.update { it.copy(currentViewMode = mode) }
     }
 
     fun openModal(modal: ActiveModal) {
+        cancelAutoWalk()
         if (modal == ActiveModal.COMBAT) return
         if (_uiState.value.turnQueueState.isCombatActive && modal != ActiveModal.PERK_SELECT) {
             if (MapCombatRules.playerCanAct(_uiState.value.turnQueueState)) combatNotice("Available after combat")
@@ -2735,11 +2842,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun restartGame() {
+        if (_uiState.value.isLoadingWorld) return
+        cancelAutoWalk()
+        _uiState.update { it.copy(isGameOver = false, isVictory = false, activeModal = ActiveModal.NONE,
+            clearedZoneIds = emptySet(), killCount = 0, itemsCollected = 0, companions = emptyList(),
+            selectedTile = null, floatingTexts = emptyList()) }
         loadWorldFromMarkdown()
-        _uiState.update { it.copy(isGameOver = false, isVictory = false, activeModal = ActiveModal.NONE) }
     }
 
     override fun onCleared() {
+        cancelAutoWalk()
         combatTurnJob?.cancel()
         super.onCleared()
         proceduralAudioManager.release()

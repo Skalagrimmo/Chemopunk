@@ -1,5 +1,9 @@
 package com.example.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalConfiguration
+import com.example.data.MapConnectivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -93,7 +97,7 @@ fun GameScreen(viewModel: GameViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     var useOpenGlRenderer by remember { mutableStateOf(true) }
     val combatActive = uiState.turnQueueState.isCombatActive
-    val combatReady = MapCombatRules.playerCanAct(uiState.turnQueueState) && !uiState.isGameOver && !uiState.isVictory
+    val combatReady = MapCombatRules.playerCanAct(uiState.turnQueueState) && !uiState.isGameOver && !uiState.isVictory && !uiState.isLoadingWorld && uiState.activeModal == ActiveModal.NONE && uiState.currentViewMode == ViewMode.ISOMETRIC_WORLD
     val currentTarget = uiState.activeEnemies.firstOrNull { it.id == uiState.activeCombatEnemy?.id && it.isAlive && !it.isAlly }
     val attackReady = combatReady && currentTarget?.let { MapCombatRules.canAttack(uiState.player, it, uiState.mapGrid) } == true
 
@@ -102,6 +106,44 @@ fun GameScreen(viewModel: GameViewModel) {
     var radialTargetTile by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var radialTargetEnemy by remember { mutableStateOf<Enemy?>(null) }
     var dayTint by remember { mutableStateOf(Color.Transparent) }
+    val config = LocalConfiguration.current
+    val landscape = config.screenWidthDp > config.screenHeightDp
+    var screenRelativeArrows by rememberSaveable { mutableStateOf(true) }
+    var mapVisible by rememberSaveable { mutableStateOf(true) }
+    var mapExpanded by rememberSaveable { mutableStateOf(false) }
+    val walking = uiState.walkingTo != null
+    val nextSector = viewModel.nextSectorId(uiState.currentZoneId)
+    fun move(dx: Int, dy: Int) {
+        val (gx, gy) = if (screenRelativeArrows) MapConnectivity.screenDirection(dx, dy) else dx to dy
+        viewModel.movePlayerIsometric(gx, gy)
+    }
+    val controlDeck: @Composable (Modifier) -> Unit = { modifier ->
+        ControlDPad(
+            onMoveNorth = { move(0, -1) }, onMoveSouth = { move(0, 1) },
+            onMoveWest = { move(-1, 0) }, onMoveEast = { move(1, 0) },
+            onMoveNorthWest = { move(-1, -1) }, onMoveNorthEast = { move(1, -1) },
+            onMoveSouthWest = { move(-1, 1) }, onMoveSouthEast = { move(1, 1) },
+            combatActive = combatActive, controlsEnabled = combatReady, attackEnabled = attackReady,
+            walking = walking, overlay = landscape,
+            actionLabel = if (uiState.selectedTile != null && uiState.selectedTile !in uiState.interactiveObjects && !combatActive) "ACT / MOVE" else "INTERACT",
+            onAction = viewModel::performContextAction,
+            onOpenInventory = { viewModel.openModal(ActiveModal.INVENTORY) },
+            onWaitTurn = viewModel::waitTurn, onDefend = viewModel::defendCombatTurn,
+            onStim = viewModel::useCombatStimpack, onChem = viewModel::useCombatChemEffect,
+            modifier = modifier
+        )
+    }
+    BackHandler(enabled = isRadialMenuOpen || uiState.activeModal != ActiveModal.NONE ||
+        uiState.currentViewMode != ViewMode.ISOMETRIC_WORLD || mapExpanded || walking) {
+        when {
+            isRadialMenuOpen -> isRadialMenuOpen = false
+            uiState.activeModal != ActiveModal.NONE -> viewModel.closeModal()
+            uiState.currentViewMode != ViewMode.ISOMETRIC_WORLD -> viewModel.setViewMode(ViewMode.ISOMETRIC_WORLD)
+            mapExpanded -> mapExpanded = false
+            walking -> viewModel.cancelAutoWalk()
+            else -> Unit
+        }
+    }
 
     Scaffold(
         modifier = Modifier
@@ -139,8 +181,18 @@ fun GameScreen(viewModel: GameViewModel) {
                     onOpenStoryNotes = { viewModel.setViewMode(ViewMode.STORY_DIALOGUE) },
                     onOpenMarkdownEditor = { viewModel.setViewMode(ViewMode.MARKDOWN_EDITOR) },
                     onTogglePalette = { viewModel.togglePalette() },
-                    onToggleAudioMute = { viewModel.toggleAudioMute() }
+                    onToggleAudioMute = { viewModel.toggleAudioMute() },
+                    combatActive = combatActive,
+                    screenRelativeArrows = screenRelativeArrows,
+                    onToggleArrowMode = { screenRelativeArrows = !screenRelativeArrows },
+                    onToggleMap = { mapVisible = !mapVisible; mapExpanded = false },
+                    mapVisible = mapVisible
                 )
+
+                if (combatActive) {
+                    MapCombatStrip(queue = uiState.turnQueueState, target = currentTarget,
+                        attackReady = attackReady, canAct = combatReady)
+                }
 
                 // 2. Full-Height 2.5D Isometric ASCII Viewport
                 Box(
@@ -169,6 +221,7 @@ fun GameScreen(viewModel: GameViewModel) {
                             onTileTapped = { gx, gy -> viewModel.handleTileTap(gx, gy) },
                             onLongPress = { sx, sy, gx, gy ->
                                 if (combatReady) {
+                                viewModel.cancelAutoWalk()
                                 radialTouchOffset = Offset(sx, sy)
                                 radialTargetTile = Pair(gx, gy)
                                 radialTargetEnemy = uiState.activeEnemies.firstOrNull { it.isAlive && !it.isAlly && it.x.toInt() == gx && it.y.toInt() == gy && (gx to gy) in uiState.discoveredTiles }
@@ -178,7 +231,9 @@ fun GameScreen(viewModel: GameViewModel) {
                             onDropFlare = { viewModel.deployEmergencyFlare() },
                             onRecenterCamera = {},
                             onClearSelection = { viewModel.clearSelectedTile() },
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier.fillMaxSize(),
+                            showSelection = !landscape,
+                            walking = walking
                         )
                     } else {
                         AsciiIsometricView(
@@ -222,57 +277,27 @@ fun GameScreen(viewModel: GameViewModel) {
                             .padding(top = 8.dp, end = 8.dp)
                     ) { dayTint = it }
 
-                    MinimapOverlay(
-                        mapGrid = uiState.mapGrid,
-                        discovered = uiState.discoveredTiles,
-                        player = uiState.player,
-                        enemies = uiState.activeEnemies,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 8.dp, bottom = 8.dp)
-                    )
+                    // Landscape controls sit in opposite corners while the world retains its full height.
+                    if (landscape) controlDeck(Modifier.align(Alignment.BottomCenter))
+                    if (mapVisible) {
+                        MinimapOverlay(
+                            mapGrid = uiState.mapGrid, discovered = uiState.discoveredTiles,
+                            player = uiState.player, enemies = uiState.activeEnemies,
+                            modifier = Modifier.align(if (landscape) Alignment.TopEnd else Alignment.BottomEnd)
+                                .padding(end = 6.dp, top = if (landscape) 26.dp else 0.dp, bottom = 6.dp),
+                            expanded = mapExpanded,
+                            onToggleSize = { mapExpanded = !mapExpanded },
+                            onTileTapped = { x, y -> viewModel.handleTileTap(x, y); mapExpanded = false },
+                            destination = uiState.walkingTo
+                        )
+                    }
+                    if (landscape && walking) {
+                        Text("WALKING", color = ImmersiveTeal, fontSize = 11.sp,
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
+                                .background(ImmersiveSurface.copy(alpha = 0.85f)).padding(4.dp))
+                    }
                 }
-
-                if (combatActive) {
-                    MapCombatStrip(queue = uiState.turnQueueState, target = currentTarget,
-                        attackReady = attackReady, canAct = combatReady,
-                        onDefend = viewModel::defendCombatTurn, onStim = viewModel::useCombatStimpack,
-                        onChem = viewModel::useCombatChemEffect)
-                }
-
-                // 3. Movement and combat actions share the world screen.
-                ControlDPad(
-                    onMoveNorth = { viewModel.movePlayerIsometric(0, -1) },
-                    onMoveSouth = { viewModel.movePlayerIsometric(0, 1) },
-                    onMoveWest = { viewModel.movePlayerIsometric(-1, 0) },
-                    onMoveEast = { viewModel.movePlayerIsometric(1, 0) },
-                    onMoveNorthWest = { viewModel.movePlayerIsometric(-1, -1) },
-                    onMoveNorthEast = { viewModel.movePlayerIsometric(1, -1) },
-                    onMoveSouthWest = { viewModel.movePlayerIsometric(-1, 1) },
-                    onMoveSouthEast = { viewModel.movePlayerIsometric(1, 1) },
-                    combatActive = combatActive,
-                    controlsEnabled = combatReady,
-                    attackEnabled = attackReady,
-                    onAction = {
-                        if (combatActive) {
-                            viewModel.attackCombatEnemy()
-                        } else {
-                            val selected = uiState.selectedTile
-                            if (selected != null) {
-                                viewModel.handleTileTap(selected.first, selected.second)
-                            } else {
-                                val target = uiState.activeEnemies.filter { it.isAlive && !it.isAlly &&
-                                    MapCombatRules.canAttack(uiState.player, it, uiState.mapGrid) &&
-                                    (it.x.toInt() to it.y.toInt()) in uiState.discoveredTiles }
-                                    .minByOrNull { MapCombatRules.distance(uiState.player, it) }
-                                if (target != null) viewModel.handleTileTap(target.x.toInt(), target.y.toInt())
-                                else viewModel.handleTileTap(uiState.player.x.toInt(), uiState.player.y.toInt())
-                            }
-                        }
-                    },
-                    onOpenInventory = { viewModel.openModal(ActiveModal.INVENTORY) },
-                    onWaitTurn = { viewModel.waitTurn() }
-                )
+                if (!landscape) controlDeck(Modifier)
             }
 
             // Radial Context Quick-Action Menu (Long-Press Gesture Overlay)
@@ -419,7 +444,12 @@ fun GameScreen(viewModel: GameViewModel) {
             }
 
             // Game Over / Victory Modal
-            if (uiState.isGameOver || uiState.isVictory) {
+            if (uiState.isLoadingWorld) {
+                Box(Modifier.fillMaxSize().background(ImmersiveBackground.copy(alpha = 0.95f)),
+                    contentAlignment = Alignment.Center) {
+                    Text("LOADING SECTOR…", color = ImmersiveTeal, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+            } else if (uiState.isGameOver || uiState.isVictory) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -443,7 +473,7 @@ fun GameScreen(viewModel: GameViewModel) {
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = if (uiState.isVictory) "SECTOR 7 PURGED & ESCAPED!" else "SIGNAL LOST - BIO-SUIT RUPTURE",
+                                text = if (uiState.isVictory) (if (nextSector != null) "SECTOR CLEARED" else "CAMPAIGN COMPLETE") else "SIGNAL LOST",
                                 color = if (uiState.isVictory) ImmersiveTeal else ToxicRed,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold,
@@ -454,9 +484,11 @@ fun GameScreen(viewModel: GameViewModel) {
 
                             Text(
                                 text = if (uiState.isVictory)
-                                    "You reached the extraction lift and successfully purged local mutagens."
+                                    "${viewModel.sectorLabel(uiState.currentZoneId)} · ${uiState.clearedZoneIds.size}/3 cleared\n" +
+                                        "HP ${uiState.player.hp}/${uiState.player.maxHp} · TOX ${uiState.player.toxicity}% · LV ${uiState.player.level}\n" +
+                                        (if (nextSector != null) "Next: ${viewModel.sectorLabel(nextSector)}. Character and equipment carry forward." else "Extraction successful. All sectors reached.")
                                 else
-                                    "Your bio-suit collapsed under mutagenic pressure. Reboot system to retry.",
+                                    "Your bio-suit collapsed. Restart from Sector 7.",
                                 color = ImmersiveTextMuted,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 12.sp
@@ -465,7 +497,10 @@ fun GameScreen(viewModel: GameViewModel) {
                             Spacer(modifier = Modifier.height(20.dp))
 
                             Button(
-                                onClick = { viewModel.restartGame() },
+                                onClick = { if (uiState.isVictory && nextSector != null) {
+                                    mapExpanded = false
+                                    viewModel.continueToNextSector()
+                                } else viewModel.restartGame() },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = ImmersiveTeal,
                                     contentColor = ImmersiveBackground
@@ -474,10 +509,10 @@ fun GameScreen(viewModel: GameViewModel) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(46.dp)
-                                    .testTag("btn_restart_game")
+                                    .testTag(if (uiState.isVictory && nextSector != null) "btn_continue_sector" else "btn_restart_game")
                             ) {
                                 Text(
-                                    text = "REBOOT SYSTEM (RESTART)",
+                                    text = if (uiState.isVictory && nextSector != null) "CONTINUE TO NEXT SECTOR" else "RESTART CAMPAIGN",
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp

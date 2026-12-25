@@ -76,7 +76,9 @@ fun AsciiGlIsometricView(
     onDropFlare: () -> Unit = {},
     onRecenterCamera: () -> Unit = {},
     onClearSelection: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showSelection: Boolean = true,
+    walking: Boolean = false
 ) {
     var surfaceViewRef by remember { mutableStateOf<AsciiGlSurfaceView?>(null) }
     var scanlineIntensity by remember { mutableFloatStateOf(0.0f) }
@@ -280,7 +282,7 @@ fun AsciiGlIsometricView(
         }
 
         // Selected tile and target live below the viewport, opposite the minimap
-        if (selectedTile != null) {
+        if (selectedTile != null && showSelection) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -308,7 +310,7 @@ fun AsciiGlIsometricView(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = targetName,
+                        text = if (walking) "Walking · $targetName" else targetName,
                         modifier = Modifier.weight(1f, fill = false),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

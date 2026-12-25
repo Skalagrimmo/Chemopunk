@@ -3,60 +3,27 @@ package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material.icons.filled.HourglassEmpty
-import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.AcidYellow
-import com.example.ui.theme.ImmersiveAccentOrange
-import com.example.ui.theme.ImmersiveBackground
-import com.example.ui.theme.ImmersiveSurface
-import com.example.ui.theme.ImmersiveSurfaceVariant
-import com.example.ui.theme.ImmersiveTeal
-import com.example.ui.theme.PhosphorGreen
+import com.example.data.StatusEffectType
+import com.example.ui.theme.*
 
-/**
- * Smartphone-Optimized Dual Thumb Control Deck.
- * Left thumb: 8-way directional tactile navigation matrix.
- * Right thumb: High-priority ergonomic action buttons (Action, Inventory, Wait).
- */
+/** Large thumb targets in portrait, independent corner pads in landscape. */
 @Composable
 fun ControlDPad(
     onMoveNorth: () -> Unit,
@@ -73,347 +40,126 @@ fun ControlDPad(
     combatActive: Boolean = false,
     controlsEnabled: Boolean = true,
     attackEnabled: Boolean = true,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    overlay: Boolean = false,
+    walking: Boolean = false,
+    actionLabel: String = "INTERACT",
+    onDefend: () -> Unit = {},
+    onStim: () -> Unit = {},
+    onChem: (StatusEffectType) -> Unit = {}
 ) {
-    val compact = LocalConfiguration.current.screenHeightDp < 460
-    val cellSize = if (compact) 30.dp else 38.dp
+    val config = LocalConfiguration.current
+    val cellSize = if (overlay) 40.dp else if (config.screenWidthDp < 350) 42.dp else 46.dp
+    val shape = RoundedCornerShape(12.dp)
+    val panelColor = ImmersiveSurface.copy(alpha = if (overlay) 0.90f else 1f)
+    val mainLabel = if (combatActive) "ATTACK" else if (walking) "STOP" else actionLabel
+    val canPrimary = controlsEnabled && (!combatActive || attackEnabled)
+    var chemsOpen by remember { mutableStateOf(false) }
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(ImmersiveSurface)
-            .border(
-                1.dp,
-                ImmersiveSurfaceVariant,
-                RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-            )
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier = modifier.fillMaxWidth()
+            .background(if (overlay) Color.Transparent else ImmersiveSurface)
+            .padding(horizontal = if (overlay) 6.dp else 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.Bottom
     ) {
-        // Left Thumb Zone: 8-Way Tactile D-Pad Matrix
-        Box(
-            modifier = Modifier
-                .background(
-                    color = ImmersiveBackground,
-                    shape = RoundedCornerShape(16.dp)
-                )
-                .border(1.2.dp, ImmersiveSurfaceVariant, RoundedCornerShape(16.dp))
-                .padding(3.dp)
+        Column(
+            Modifier.clip(shape).background(panelColor).border(1.dp, ImmersiveSurfaceVariant, shape).padding(3.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Row 1: North-West (↖), North (↑), North-East (↗)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    DPadCell(
-                        cellSize = cellSize,
-                        enabled = controlsEnabled,
-                        icon = Icons.Default.ArrowUpward,
-                        rotation = -45f,
-                        contentDescription = "North-West",
-                        testTag = "btn_move_north_west",
-                        tint = AcidYellow,
-                        shape = RoundedCornerShape(topStart = 10.dp, topEnd = 4.dp, bottomStart = 4.dp, bottomEnd = 4.dp),
-                        isDiagonal = true,
-                        onClick = onMoveNorthWest
-                    )
-
-                    DPadCell(
-                        cellSize = cellSize,
-                        enabled = controlsEnabled,
-                        icon = Icons.Default.ArrowUpward,
-                        rotation = 0f,
-                        contentDescription = "North",
-                        testTag = "btn_move_north",
-                        tint = ImmersiveTeal,
-                        shape = RoundedCornerShape(4.dp),
-                        isDiagonal = false,
-                        onClick = onMoveNorth
-                    )
-
-                    DPadCell(
-                        cellSize = cellSize,
-                        enabled = controlsEnabled,
-                        icon = Icons.Default.ArrowUpward,
-                        rotation = 45f,
-                        contentDescription = "North-East",
-                        testTag = "btn_move_north_east",
-                        tint = AcidYellow,
-                        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 10.dp, bottomStart = 4.dp, bottomEnd = 4.dp),
-                        isDiagonal = true,
-                        onClick = onMoveNorthEast
-                    )
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                DirectionCell(cellSize, -45f, "North-West", "btn_move_north_west", controlsEnabled, onMoveNorthWest)
+                DirectionCell(cellSize, 0f, "North", "btn_move_north", controlsEnabled, onMoveNorth)
+                DirectionCell(cellSize, 45f, "North-East", "btn_move_north_east", controlsEnabled, onMoveNorthEast)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                DirectionCell(cellSize, -90f, "West", "btn_move_west", controlsEnabled, onMoveWest)
+                Box(Modifier.size(cellSize).clip(RoundedCornerShape(8.dp))
+                    .background(ImmersiveTeal.copy(alpha = 0.20f))
+                    .border(1.dp, ImmersiveTeal.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    .clickable(enabled = canPrimary, onClick = onAction).testTag("btn_action_center"),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.FlashOn, contentDescription = mainLabel,
+                        tint = if (canPrimary) ImmersiveTeal else ImmersiveTextMuted, modifier = Modifier.size(20.dp))
                 }
-
-                // Row 2: West (←), Center Action (⚡), East (→)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    DPadCell(
-                        cellSize = cellSize,
-                        enabled = controlsEnabled,
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        rotation = 0f,
-                        contentDescription = "West",
-                        testTag = "btn_move_west",
-                        tint = ImmersiveTeal,
-                        shape = RoundedCornerShape(4.dp),
-                        isDiagonal = false,
-                        onClick = onMoveWest
-                    )
-
-                    // Center Primary Action Button
-                    Box(
-                        modifier = Modifier
-                            .size(cellSize)
-                            .clip(CircleShape)
-                            .background(ImmersiveTeal.copy(alpha = 0.25f))
-                            .border(1.5.dp, ImmersiveTeal, CircleShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = ripple(bounded = true, color = ImmersiveTeal),
-                                enabled = controlsEnabled && (!combatActive || attackEnabled),
-                                onClick = onAction
-                            )
-                            .testTag("btn_action_center"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FlashOn,
-                            contentDescription = "Action",
-                            tint = PhosphorGreen,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-
-                    DPadCell(
-                        cellSize = cellSize,
-                        enabled = controlsEnabled,
-                        icon = Icons.AutoMirrored.Filled.ArrowForward,
-                        rotation = 0f,
-                        contentDescription = "East",
-                        testTag = "btn_move_east",
-                        tint = ImmersiveTeal,
-                        shape = RoundedCornerShape(4.dp),
-                        isDiagonal = false,
-                        onClick = onMoveEast
-                    )
-                }
-
-                // Row 3: South-West (↙), South (↓), South-East (↘)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    DPadCell(
-                        cellSize = cellSize,
-                        enabled = controlsEnabled,
-                        icon = Icons.Default.ArrowDownward,
-                        rotation = 45f,
-                        contentDescription = "South-West",
-                        testTag = "btn_move_south_west",
-                        tint = AcidYellow,
-                        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 10.dp, bottomEnd = 4.dp),
-                        isDiagonal = true,
-                        onClick = onMoveSouthWest
-                    )
-
-                    DPadCell(
-                        cellSize = cellSize,
-                        enabled = controlsEnabled,
-                        icon = Icons.Default.ArrowDownward,
-                        rotation = 0f,
-                        contentDescription = "South",
-                        testTag = "btn_move_south",
-                        tint = ImmersiveTeal,
-                        shape = RoundedCornerShape(4.dp),
-                        isDiagonal = false,
-                        onClick = onMoveSouth
-                    )
-
-                    DPadCell(
-                        cellSize = cellSize,
-                        enabled = controlsEnabled,
-                        icon = Icons.Default.ArrowDownward,
-                        rotation = -45f,
-                        contentDescription = "South-East",
-                        testTag = "btn_move_south_east",
-                        tint = AcidYellow,
-                        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 4.dp, bottomEnd = 10.dp),
-                        isDiagonal = true,
-                        onClick = onMoveSouthEast
-                    )
-                }
+                DirectionCell(cellSize, 90f, "East", "btn_move_east", controlsEnabled, onMoveEast)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                DirectionCell(cellSize, -135f, "South-West", "btn_move_south_west", controlsEnabled, onMoveSouthWest)
+                DirectionCell(cellSize, 180f, "South", "btn_move_south", controlsEnabled, onMoveSouth)
+                DirectionCell(cellSize, 135f, "South-East", "btn_move_south_east", controlsEnabled, onMoveSouthEast)
             }
         }
-
-        // Right Thumb Zone: Oversized Smartphone Action Triggers
         Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            (if (overlay) Modifier.width(162.dp) else Modifier.weight(1f).padding(start = 8.dp))
+                .clip(shape).background(panelColor).border(1.dp, ImmersiveSurfaceVariant, shape).padding(4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            // 1. Primary Action Button
-            Button(
-                onClick = onAction,
-                enabled = controlsEnabled && (!combatActive || attackEnabled),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = ImmersiveTeal,
-                    contentColor = ImmersiveBackground
-                ),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .height(if (compact) 34.dp else 46.dp)
-                    .fillMaxWidth()
-                    .border(1.dp, PhosphorGreen, RoundedCornerShape(12.dp))
-                    .testTag("btn_action")
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FlashOn,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = ImmersiveBackground
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (combatActive) "ATTACK" else "ACTION",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 12.sp
-                    )
-                }
+            DeckButton(mainLabel, "btn_action", canPrimary, onAction,
+                Modifier.fillMaxWidth().height(if (overlay) 40.dp else 48.dp),
+                primary = true)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                DeckButton(if (combatActive) "END TURN" else "WAIT", "btn_wait_turn", controlsEnabled, onWaitTurn,
+                    Modifier.weight(1f).height(if (overlay) 36.dp else 42.dp))
+                DeckButton(if (combatActive) "DEFEND" else "PACK",
+                    if (combatActive) "btn_defend" else "btn_dpad_inventory",
+                    controlsEnabled, if (combatActive) onDefend else onOpenInventory,
+                    Modifier.weight(1f).height(if (overlay) 36.dp else 42.dp))
             }
-
-            // 2. Secondary Row: Inventory & Wait Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                // Inventory
-                Button(
-                    onClick = onOpenInventory,
-                    enabled = controlsEnabled && !combatActive,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 3.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ImmersiveSurfaceVariant,
-                        contentColor = ImmersiveTeal
-                    ),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(if (compact) 30.dp else 40.dp)
-                        .testTag("btn_dpad_inventory")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Inventory2,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text(
-                            text = "INV",
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp
-                        )
+            if (combatActive) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DeckButton("STIM", "btn_combat_stim", controlsEnabled, onStim,
+                        Modifier.weight(1f).height(if (overlay) 36.dp else 42.dp))
+                    Box(Modifier.weight(1f)) {
+                        DeckButton("CHEMS", "btn_combat_chems", controlsEnabled, { chemsOpen = true },
+                            Modifier.fillMaxWidth().height(if (overlay) 36.dp else 42.dp))
+                        DropdownMenu(expanded = chemsOpen && controlsEnabled && combatActive,
+                            onDismissRequest = { chemsOpen = false }) {
+                            listOf(
+                                StatusEffectType.ADRENALINE to "Adrenaline",
+                                StatusEffectType.REGENERATION to "Nano-Regen",
+                                StatusEffectType.STUN to "Shock",
+                                StatusEffectType.CORROSION to "Corrosion",
+                                StatusEffectType.POISON to "Poison",
+                                StatusEffectType.RADIATION to "Cleanse"
+                            ).forEach { (type, label) ->
+                                val targeted = type in listOf(StatusEffectType.STUN, StatusEffectType.CORROSION, StatusEffectType.POISON)
+                                DropdownMenuItem(text = { Text(label) }, enabled = !targeted || attackEnabled,
+                                    onClick = { chemsOpen = false; onChem(type) })
+                            }
+                        }
                     }
                 }
-
-                // Wait Turn
-                Button(
-                    onClick = onWaitTurn,
-                    enabled = controlsEnabled,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 3.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ImmersiveSurfaceVariant,
-                        contentColor = AcidYellow
-                    ),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(if (compact) 30.dp else 40.dp)
-                        .testTag("btn_wait_turn")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.HourglassEmpty,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text(
-                            text = if (combatActive) "END" else "WAIT",
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
+            } else {
+                Text(if (walking) "Tap STOP or an arrow to cancel" else "Tap a tile to move",
+                    color = ImmersiveTextMuted, fontSize = 10.sp, maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 3.dp))
             }
         }
     }
 }
 
-/**
- * Compact D-Pad tactile directional cell button.
- */
 @Composable
-private fun DPadCell(
-    cellSize: androidx.compose.ui.unit.Dp,
-    enabled: Boolean,
-    icon: ImageVector,
-    rotation: Float,
-    contentDescription: String,
-    testTag: String,
-    tint: Color,
-    shape: androidx.compose.ui.graphics.Shape,
-    isDiagonal: Boolean,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .size(cellSize)
-            .clip(shape)
-            .background(if (isDiagonal) ImmersiveSurfaceVariant.copy(alpha = 0.5f) else ImmersiveSurfaceVariant)
-            .border(
-                0.8.dp,
-                if (isDiagonal) tint.copy(alpha = 0.35f) else ImmersiveTeal.copy(alpha = 0.5f),
-                shape
-            )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(bounded = true, color = tint),
-                enabled = enabled,
-                onClick = onClick
-            )
-            .testTag(testTag),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (enabled) tint else tint.copy(alpha = 0.32f),
-            modifier = Modifier
-                .size(if (isDiagonal) 15.dp else 18.dp)
-                .rotate(rotation)
-        )
+private fun DirectionCell(size: androidx.compose.ui.unit.Dp, rotation: Float, description: String,
+                          tag: String, enabled: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(7.dp)
+    Box(Modifier.size(size).clip(shape).background(ImmersiveSurfaceVariant)
+        .border(1.dp, ImmersiveTeal.copy(alpha = 0.4f), shape)
+        .clickable(enabled = enabled, onClick = onClick).testTag(tag),
+        contentAlignment = Alignment.Center) {
+        Icon(Icons.Default.ArrowUpward, contentDescription = description,
+            tint = if (enabled) ImmersiveTeal else ImmersiveTextMuted.copy(alpha = 0.4f),
+            modifier = Modifier.size(22.dp).rotate(rotation))
+    }
+}
+
+@Composable
+private fun DeckButton(label: String, tag: String, enabled: Boolean, onClick: () -> Unit,
+                       modifier: Modifier, primary: Boolean = false) {
+    val color = if (primary) ImmersiveTeal else ImmersiveSurfaceVariant
+    Button(onClick = onClick, enabled = enabled, modifier = modifier.testTag(tag),
+        shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 3.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = color,
+            contentColor = if (primary) ImmersiveBackground else ImmersiveText)) {
+        Text(label, maxLines = 1, fontSize = if (primary) 14.sp else 11.sp, fontWeight = FontWeight.Bold)
     }
 }
