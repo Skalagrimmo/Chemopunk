@@ -93,6 +93,10 @@ class GameViewModelTest {
     @Test
     fun testTravelToZoneUpdatesCurrentZone() {
         assertEquals("sector7", viewModel.uiState.value.currentZoneId)
+        val field = GameViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val state = field.get(viewModel) as MutableStateFlow<GameUiState>
+        state.value = GameUiState()
 
         viewModel.travelToZone("sewers")
         assertEquals("sewers", viewModel.uiState.value.currentZoneId)
@@ -204,5 +208,60 @@ class GameViewModelTest {
         viewModel.movePlayerIsometric(1, 0)
         assertEquals(3.5f, state.value.player.x, 0.001f)
         assertTrue(state.value.isVictory)
+    }
+
+    @Test
+    fun clearedSectorContinuesWithSameCharacterAndNewMap() {
+        val field = GameViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val state = field.get(viewModel) as MutableStateFlow<GameUiState>
+        val player = Player(x = 1.5f, y = 1.5f, hp = 57, toxicity = 19, level = 3, credits = 123, exp = 47)
+        val grid = listOf(
+            List(4) { TileType.WALL },
+            listOf(TileType.WALL, TileType.FLOOR, TileType.EXTRACTION_LIFT, TileType.WALL),
+            List(4) { TileType.WALL }
+        )
+        state.value = GameUiState(player = player, mapGrid = grid,
+            discoveredTiles = setOf(1 to 1, 2 to 1))
+        viewModel.continueToNextSector()
+        assertEquals("sector7", state.value.currentZoneId)
+        viewModel.handleTileTap(2, 1)
+        assertTrue(state.value.isVictory)
+        assertEquals(setOf("sector7"), state.value.clearedZoneIds)
+        viewModel.continueToNextSector()
+        assertEquals("sewers", state.value.currentZoneId)
+        assertFalse(state.value.isVictory)
+        assertFalse(state.value.turnQueueState.isCombatActive)
+        assertEquals(57, state.value.player.hp)
+        assertEquals(19, state.value.player.toxicity)
+        assertEquals(123, state.value.player.credits)
+        assertEquals(3, state.value.player.level)
+        assertEquals(47, state.value.player.exp)
+        assertTrue(state.value.mapGrid.any { TileType.EXTRACTION_LIFT in it })
+        assertEquals(setOf("sector7"), state.value.clearedZoneIds)
+        assertEquals("surface", viewModel.nextSectorId("sewers"))
+        assertTrue(viewModel.nextSectorId("surface") == null)
+        viewModel.continueToNextSector()
+        assertEquals("sewers", state.value.currentZoneId)
+    }
+
+    @Test
+    fun distantTapStartsRouteAndManualMovementCancelsIt() {
+        val field = GameViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val state = field.get(viewModel) as MutableStateFlow<GameUiState>
+        val map = listOf(
+            List(7) { TileType.WALL },
+            listOf(TileType.WALL, TileType.FLOOR, TileType.DOOR, TileType.FLOOR,
+                TileType.FLOOR, TileType.EXTRACTION_LIFT, TileType.WALL),
+            List(7) { TileType.WALL }
+        )
+        state.value = GameUiState(player = Player(x = 1.5f, y = 1.5f), mapGrid = map,
+            discoveredTiles = (1..5).map { it to 1 }.toSet())
+        viewModel.handleTileTap(5, 1)
+        assertEquals(5 to 1, state.value.walkingTo)
+        viewModel.movePlayerIsometric(1, 0)
+        assertTrue(state.value.walkingTo == null)
+        assertEquals(2.5f, state.value.player.x, 0.001f)
     }
 }

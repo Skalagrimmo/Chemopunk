@@ -3,69 +3,27 @@ package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeMute
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.ColorLens
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.Inventory
-import androidx.compose.material.icons.filled.Science
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.Faction
 import com.example.data.Player
 import com.example.engine.AmbientAudioProfile
-import com.example.ui.theme.AcidYellow
-import com.example.ui.theme.ImmersiveAccentOrange
-import com.example.ui.theme.ImmersiveBackground
-import com.example.ui.theme.ImmersiveSurface
-import com.example.ui.theme.ImmersiveSurfaceVariant
-import com.example.ui.theme.ImmersiveTeal
-import com.example.ui.theme.ImmersiveText
-import com.example.ui.theme.ImmersiveTextMuted
-import com.example.ui.theme.PhosphorGreen
-import com.example.ui.theme.ToxicRed
+import com.example.ui.theme.*
 
-/** Compact field instrument panel: vital signs first, four primary tools, secondary menu. */
+/** Portrait field HUD, single-line instruments in landscape. */
 @Composable
 fun HudOverlay(
     player: Player,
@@ -81,117 +39,109 @@ fun HudOverlay(
     companions: List<com.example.data.Companion> = emptyList(),
     onTogglePalette: () -> Unit = {},
     onToggleAudioMute: () -> Unit = {},
-    isEncumbered: Boolean = false
+    isEncumbered: Boolean = false,
+    combatActive: Boolean = false,
+    screenRelativeArrows: Boolean = true,
+    onToggleArrowMode: () -> Unit = {},
+    onToggleMap: () -> Unit = {},
+    mapVisible: Boolean = true
 ) {
     var toolsOpen by remember { mutableStateOf(false) }
-    val compact = LocalConfiguration.current.screenHeightDp < 460
-    val hpFraction = (player.hp.toFloat() / player.maxHp.coerceAtLeast(1)).coerceIn(0f, 1f)
-    val toxFraction = (player.toxicity.toFloat() / player.maxToxicity.coerceAtLeast(1)).coerceIn(0f, 1f)
-    val expNeeded = (player.level * 100).coerceAtLeast(100)
-    val expCurrent = player.exp % expNeeded
-
-    Column(
-        modifier = Modifier.fillMaxWidth().background(ImmersiveSurface)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            // Identity stays on a full-width row instead of competing with eight small buttons.
-            Column(Modifier.weight(1f)) {
-                Text(player.name, color = ImmersiveText, fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(zoneName, color = ImmersiveAccentOrange, fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val config = LocalConfiguration.current
+    val compact = config.screenWidthDp > config.screenHeightDp || config.screenHeightDp < 460
+    val hp = (player.hp.toFloat() / player.maxHp.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val tox = (player.toxicity.toFloat() / player.maxToxicity.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val hpColor = if (hp < 0.3f) ToxicRed else ImmersiveTeal
+    val toxColor = if (tox > 0.6f) ToxicRed else AcidYellow
+    val menu: @Composable () -> Unit = {
+        Box {
+            IconButton(onClick = { toolsOpen = true }, modifier = Modifier.size(42.dp).testTag("btn_hud_tools")) {
+                Icon(Icons.Default.MoreVert, contentDescription = "Tools and settings", tint = ImmersiveTeal)
             }
-            Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(end = 4.dp)) {
-                Text("LV ${player.level}  •  ${player.credits} CR",
-                    color = AcidYellow, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold, maxLines = 1)
-                if (!compact) Text("XP $expCurrent/$expNeeded", color = ImmersiveTextMuted,
-                    fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+            DropdownMenu(expanded = toolsOpen, onDismissRequest = { toolsOpen = false }) {
+                DropdownMenuItem(text = { Text("Inventory") }, enabled = !combatActive,
+                    onClick = { toolsOpen = false; onOpenInventory() }, modifier = Modifier.testTag("btn_inventory"))
+                DropdownMenuItem(text = { Text("Quest journal") }, enabled = !combatActive,
+                    onClick = { toolsOpen = false; onOpenQuests() })
+                DropdownMenuItem(text = { Text("Character skills") }, enabled = !combatActive,
+                    onClick = { toolsOpen = false; onOpenSkills() })
+                DropdownMenuItem(text = { Text("Chem synthesis") }, enabled = !combatActive,
+                    onClick = { toolsOpen = false; onOpenSynthesis() })
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text(if (mapVisible) "Hide minimap" else "Show minimap") },
+                    onClick = { toolsOpen = false; onToggleMap() })
+                DropdownMenuItem(text = { Text(if (screenRelativeArrows) "Arrows: screen-relative ✓" else "Arrows: grid-relative ✓") },
+                    onClick = { toolsOpen = false; onToggleArrowMode() })
+                DropdownMenuItem(text = { Text(if (audioProfile.isMuted) "Unmute audio" else "Mute audio") },
+                    onClick = { toolsOpen = false; onToggleAudioMute() }, modifier = Modifier.testTag("btn_toggle_audio"))
+                DropdownMenuItem(text = { Text("Change palette") },
+                    onClick = { toolsOpen = false; onTogglePalette() }, modifier = Modifier.testTag("btn_toggle_palette"))
+                DropdownMenuItem(text = { Text("Story archive") }, enabled = !combatActive,
+                    onClick = { toolsOpen = false; onOpenStoryNotes() }, modifier = Modifier.testTag("btn_story"))
+                DropdownMenuItem(text = { Text("Markdown editor") }, enabled = !combatActive,
+                    onClick = { toolsOpen = false; onOpenMarkdownEditor() }, modifier = Modifier.testTag("btn_md_editor"))
             }
-            Box {
-                IconButton(
-                    onClick = { toolsOpen = true },
-                    modifier = Modifier.size(38.dp).testTag("btn_hud_tools")
-                ) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "More tools", tint = ImmersiveTeal)
+        }
+    }
+    Column(Modifier.fillMaxWidth().background(ImmersiveSurface).padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        if (compact) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                ZoneIdentity(player, zoneName, Modifier.weight(1.25f))
+                VitalGauge("HP", "${player.hp}/${player.maxHp}", hp, hpColor, Modifier.weight(1f))
+                VitalGauge("TOX", "${player.toxicity}%", tox, toxColor, Modifier.weight(0.85f))
+                menu()
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                ZoneIdentity(player, zoneName, Modifier.weight(1f))
+                menu()
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                VitalGauge("HEALTH", "${player.hp}/${player.maxHp}", hp, hpColor, Modifier.weight(1f))
+                VitalGauge("TOXICITY", "${player.toxicity}%", tox, toxColor, Modifier.weight(1f))
+            }
+            if (!combatActive) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ToolButton("QUESTS", "btn_quests", onOpenQuests, Modifier.weight(1f))
+                    ToolButton("SKILLS", "btn_skills", onOpenSkills, Modifier.weight(1f))
+                    ToolButton("CHEMS", "btn_synthesis", onOpenSynthesis, Modifier.weight(1f))
                 }
-                DropdownMenu(expanded = toolsOpen, onDismissRequest = { toolsOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text(if (audioProfile.isMuted) "Unmute audio" else "Mute audio") },
-                        leadingIcon = { Icon(if (audioProfile.isMuted) Icons.AutoMirrored.Filled.VolumeMute else Icons.AutoMirrored.Filled.VolumeUp, null) },
-                        onClick = { toolsOpen = false; onToggleAudioMute() },
-                        modifier = Modifier.testTag("btn_toggle_audio")
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Change palette") },
-                        leadingIcon = { Icon(Icons.Default.ColorLens, null) },
-                        onClick = { toolsOpen = false; onTogglePalette() },
-                        modifier = Modifier.testTag("btn_toggle_palette")
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Story archive") },
-                        leadingIcon = { Icon(Icons.Default.Description, null) },
-                        onClick = { toolsOpen = false; onOpenStoryNotes() },
-                        modifier = Modifier.testTag("btn_story")
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Markdown editor") },
-                        leadingIcon = { Icon(Icons.Default.Code, null) },
-                        onClick = { toolsOpen = false; onOpenMarkdownEditor() },
-                        modifier = Modifier.testTag("btn_md_editor")
-                    )
-                }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            VitalGauge("HEALTH", "${player.hp}/${player.maxHp}", hpFraction,
-                if (hpFraction < 0.3f) ToxicRed else ImmersiveTeal, Modifier.weight(1f))
-            VitalGauge("TOXICITY", "${player.toxicity}%", toxFraction,
-                if (toxFraction > 0.6f) ToxicRed else AcidYellow, Modifier.weight(1f))
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-            HudTool("PACK", Icons.Default.Inventory, "btn_inventory", ImmersiveTeal,
-                onOpenInventory, Modifier.weight(1f), compact)
-            HudTool("QUESTS", Icons.Default.Flag, "btn_quests", ImmersiveAccentOrange,
-                onOpenQuests, Modifier.weight(1f), compact)
-            HudTool("SKILLS", Icons.Default.Shield, "btn_skills", ImmersiveTeal,
-                onOpenSkills, Modifier.weight(1f), compact)
-            HudTool("CHEMS", Icons.Default.Science, "btn_synthesis", ImmersiveAccentOrange,
-                onOpenSynthesis, Modifier.weight(1f), compact)
-        }
-
-        if (!compact && (isEncumbered || player.statusEffects.isNotEmpty() || companions.isNotEmpty())) {
+        if (isEncumbered || player.statusEffects.isNotEmpty() || (!compact && companions.isNotEmpty())) {
             val indicators = buildList {
-                if (isEncumbered) add("OVER-ENCUMBERED")
+                if (isEncumbered) add("OVERWEIGHT")
                 player.statusEffects.forEach { add("${it.name} ${it.durationTurns}t") }
-                companions.forEach { add("${it.name} ${it.hp}/${it.maxHp}") }
-            }.joinToString("  •  ")
-            Text(indicators, color = if (isEncumbered) ToxicRed else ImmersiveTextMuted,
+                if (!compact) companions.forEach { add("${it.name} ${it.hp}/${it.maxHp}") }
+            }.joinToString(" · ")
+            Text(indicators, color = if (isEncumbered) ToxicRed else ImmersiveText,
                 fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        LinearProgressIndicator(progress = { expCurrent.toFloat() / expNeeded },
-            modifier = Modifier.fillMaxWidth().height(2.dp), color = AcidYellow,
-            trackColor = ImmersiveBackground)
+    }
+}
+
+@Composable
+private fun ZoneIdentity(player: Player, zone: String, modifier: Modifier) {
+    Column(modifier) {
+        Text(zone, color = ImmersiveText, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("LV ${player.level} · ${player.credits} CR · XP ${player.exp}",
+            color = AcidYellow, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun VitalGauge(label: String, value: String, progress: Float, tint: Color, modifier: Modifier) {
-    val shape = RoundedCornerShape(4.dp)
-    Column(
-        modifier = modifier.clip(shape).background(ImmersiveBackground)
-            .border(1.dp, tint.copy(alpha = 0.4f), shape).padding(horizontal = 6.dp, vertical = 3.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+    val shape = RoundedCornerShape(5.dp)
+    Column(modifier.clip(shape).background(ImmersiveBackground)
+        .border(1.dp, tint.copy(alpha = 0.4f), shape).padding(horizontal = 5.dp, vertical = 3.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace)
-            Text(value, color = ImmersiveText, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace)
+            Text(label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(value, color = ImmersiveText, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(5.dp),
             color = tint, trackColor = ImmersiveSurfaceVariant)
@@ -199,18 +149,9 @@ private fun VitalGauge(label: String, value: String, progress: Float, tint: Colo
 }
 
 @Composable
-private fun HudTool(label: String, icon: ImageVector, tag: String, tint: Color,
-                    onClick: () -> Unit, modifier: Modifier, compact: Boolean) {
-    val shape = RoundedCornerShape(5.dp)
-    Row(
-        modifier = modifier.height(if (compact) 30.dp else 40.dp).clip(shape)
-            .background(ImmersiveSurfaceVariant).border(1.dp, tint.copy(alpha = 0.36f), shape)
-            .clickable(onClick = onClick).testTag(tag),
-        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(3.dp))
-        Text(label, color = ImmersiveText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun ToolButton(label: String, tag: String, action: () -> Unit, modifier: Modifier) {
+    Box(modifier.height(38.dp).clip(RoundedCornerShape(6.dp)).background(ImmersiveSurfaceVariant)
+        .clickable(onClick = action).testTag(tag), contentAlignment = Alignment.Center) {
+        Text(label, color = ImmersiveText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }

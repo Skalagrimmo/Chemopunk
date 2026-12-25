@@ -1,6 +1,16 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -41,47 +51,67 @@ fun MinimapOverlay(
     discovered: Set<Pair<Int, Int>>,
     player: Player,
     enemies: List<Enemy>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    expanded: Boolean = false,
+    onToggleSize: () -> Unit = {},
+    onTileTapped: (Int, Int) -> Unit = { _, _ -> },
+    destination: Pair<Int, Int>? = null
 ) {
     if (mapGrid.isEmpty()) return
     val rows = mapGrid.size
     val cols = mapGrid.maxOf { it.size }.coerceAtLeast(1)
-
-    Box(
-        modifier = modifier
-            .size(width = 112.dp, height = 84.dp)
-            .background(ImmersiveBackground.copy(alpha = 0.72f))
-            .border(1.dp, ImmersiveSurfaceVariant)
-    ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
+    val config = LocalConfiguration.current
+    val landscape = config.screenWidthDp > config.screenHeightDp
+    val mapWidth = if (expanded) (if (landscape) 190.dp else 226.dp) else (if (landscape) 94.dp else 104.dp)
+    val mapHeight = if (expanded) (if (landscape) 100.dp else 134.dp) else 60.dp
+    Column(modifier.background(ImmersiveBackground.copy(alpha = 0.90f))
+        .border(1.dp, ImmersiveSurfaceVariant).testTag("minimap_panel")) {
+        Row(Modifier.size(width = mapWidth, height = 26.dp)
+            .clickable(onClick = onToggleSize).padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("MAP", color = ImmersiveTextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Text(if (expanded) "−" else "+", color = AcidYellow, fontSize = 18.sp)
+        }
+        Canvas(Modifier.size(width = mapWidth, height = mapHeight)
+            .pointerInput(expanded, rows, cols, discovered, onTileTapped) {
+                detectTapGestures { point ->
+                    if (!expanded) onToggleSize()
+                    else {
+                        val x = (point.x * cols / size.width).toInt().coerceIn(0, cols - 1)
+                        val y = (point.y * rows / size.height).toInt().coerceIn(0, rows - 1)
+                        if ((x to y) in discovered) onTileTapped(x, y)
+                    }
+                }
+            }) {
             val cw = size.width / cols
             val ch = size.height / rows
-            for (r in mapGrid.indices) {
-                val row = mapGrid[r]
-                for (c in row.indices) {
-                    if (Pair(c, r) !in discovered) continue
-                    val color: Color = when (row[c]) {
-                        TileType.WALL -> ImmersiveSurfaceVariant
-                        TileType.FLOOR -> Color(0xFF53646A)
-                        TileType.TOXIC_POOL -> Color(0xFF78B259)
-                        TileType.INTERACTIVE -> ImmersiveTeal
-                        TileType.DOOR -> AcidYellow.copy(alpha = 0.7f)
-                        TileType.EXTRACTION_LIFT -> AcidYellow
-                    }
-                    drawRect(color, Offset(c * cw, r * ch), Size(cw, ch))
+            for (r in mapGrid.indices) for (c in mapGrid[r].indices) {
+                if ((c to r) !in discovered) continue
+                val color = when (mapGrid[r][c]) {
+                    TileType.WALL -> ImmersiveSurfaceVariant
+                    TileType.FLOOR -> Color(0xFF53646A)
+                    TileType.TOXIC_POOL -> Color(0xFF78B259)
+                    TileType.INTERACTIVE -> ImmersiveTeal
+                    TileType.DOOR -> AcidYellow.copy(alpha = 0.7f)
+                    TileType.EXTRACTION_LIFT -> Color(0xFFF9F1CD)
                 }
+                drawRect(color, Offset(c * cw, r * ch), Size(cw, ch))
             }
-            enemies.filter { it.isAlive }.forEach { e ->
-                val c = e.x.toInt().coerceIn(0, cols - 1)
-                val r = e.y.toInt().coerceIn(0, rows - 1)
-                if (Pair(c, r) in discovered) {
-                    drawRect(if (e.isAlly) ImmersiveTeal else ToxicRed, Offset(c * cw, r * ch), Size(cw, ch))
-                }
+            enemies.filter { it.isAlive }.forEach { enemy ->
+                val c = enemy.x.toInt()
+                val r = enemy.y.toInt()
+                if ((c to r) in discovered) drawRect(
+                    if (enemy.isAlly) ImmersiveTeal else ToxicRed, Offset(c * cw, r * ch), Size(cw, ch))
             }
-            val pc = player.x.toInt().coerceIn(0, cols - 1)
-            val pr = player.y.toInt().coerceIn(0, rows - 1)
-            drawRect(PhosphorGreen, Offset(pc * cw, pr * ch), Size(cw, ch))
+            destination?.let { (x, y) ->
+                drawRect(AcidYellow, Offset(x * cw, y * ch), Size(cw, ch),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+            }
+            drawCircle(PhosphorGreen, radius = minOf(cw, ch).coerceAtLeast(3f) * 0.50f,
+                center = Offset(player.x * cw, player.y * ch))
         }
+        if (expanded) Text("Tap discovered tile · White: lift", color = ImmersiveTextMuted,
+            fontSize = 9.sp, modifier = Modifier.padding(3.dp))
     }
 }
 

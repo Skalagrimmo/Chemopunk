@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        gameViewModel.cancelAutoWalk()
         gameViewModel.proceduralAudioManager.pause()
     }
 
