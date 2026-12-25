@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -71,6 +72,8 @@ fun ControlDPad(
     onWaitTurn: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val compact = LocalConfiguration.current.screenHeightDp < 460
+    val cellSize = if (compact) 30.dp else 38.dp
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -104,6 +107,7 @@ fun ControlDPad(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     DPadCell(
+                        cellSize = cellSize,
                         icon = Icons.Default.ArrowUpward,
                         rotation = -45f,
                         contentDescription = "North-West",
@@ -115,6 +119,7 @@ fun ControlDPad(
                     )
 
                     DPadCell(
+                        cellSize = cellSize,
                         icon = Icons.Default.ArrowUpward,
                         rotation = 0f,
                         contentDescription = "North",
@@ -126,6 +131,7 @@ fun ControlDPad(
                     )
 
                     DPadCell(
+                        cellSize = cellSize,
                         icon = Icons.Default.ArrowUpward,
                         rotation = 45f,
                         contentDescription = "North-East",
@@ -143,6 +149,7 @@ fun ControlDPad(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     DPadCell(
+                        cellSize = cellSize,
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
                         rotation = 0f,
                         contentDescription = "West",
@@ -156,7 +163,7 @@ fun ControlDPad(
                     // Center Primary Action Button
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(cellSize)
                             .clip(CircleShape)
                             .background(ImmersiveTeal.copy(alpha = 0.25f))
                             .border(1.5.dp, ImmersiveTeal, CircleShape)
@@ -177,6 +184,7 @@ fun ControlDPad(
                     }
 
                     DPadCell(
+                        cellSize = cellSize,
                         icon = Icons.AutoMirrored.Filled.ArrowForward,
                         rotation = 0f,
                         contentDescription = "East",
@@ -194,6 +202,7 @@ fun ControlDPad(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     DPadCell(
+                        cellSize = cellSize,
                         icon = Icons.Default.ArrowDownward,
                         rotation = 45f,
                         contentDescription = "South-West",
@@ -205,6 +214,7 @@ fun ControlDPad(
                     )
 
                     DPadCell(
+                        cellSize = cellSize,
                         icon = Icons.Default.ArrowDownward,
                         rotation = 0f,
                         contentDescription = "South",
@@ -216,6 +226,7 @@ fun ControlDPad(
                     )
 
                     DPadCell(
+                        cellSize = cellSize,
                         icon = Icons.Default.ArrowDownward,
                         rotation = -45f,
                         contentDescription = "South-East",
@@ -239,13 +250,14 @@ fun ControlDPad(
             // 1. Primary Action Button
             Button(
                 onClick = onAction,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ImmersiveTeal,
                     contentColor = ImmersiveBackground
                 ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
-                    .height(34.dp)
+                    .height(if (compact) 34.dp else 46.dp)
                     .fillMaxWidth()
                     .border(1.dp, PhosphorGreen, RoundedCornerShape(12.dp))
                     .testTag("btn_action")
@@ -278,6 +290,7 @@ fun ControlDPad(
                 // Inventory
                 Button(
                     onClick = onOpenInventory,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 3.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ImmersiveSurfaceVariant,
                         contentColor = ImmersiveTeal
@@ -285,7 +298,7 @@ fun ControlDPad(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(30.dp)
+                        .height(if (compact) 30.dp else 40.dp)
                         .testTag("btn_dpad_inventory")
                 ) {
                     Row(
@@ -310,6 +323,7 @@ fun ControlDPad(
                 // Wait Turn
                 Button(
                     onClick = onWaitTurn,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 3.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ImmersiveSurfaceVariant,
                         contentColor = AcidYellow
@@ -317,7 +331,7 @@ fun ControlDPad(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(30.dp)
+                        .height(if (compact) 30.dp else 40.dp)
                         .testTag("btn_wait_turn")
                 ) {
                     Row(
@@ -348,6 +362,7 @@ fun ControlDPad(
  */
 @Composable
 private fun DPadCell(
+    cellSize: androidx.compose.ui.unit.Dp,
     icon: ImageVector,
     rotation: Float,
     contentDescription: String,
@@ -359,7 +374,7 @@ private fun DPadCell(
 ) {
     Box(
         modifier = Modifier
-            .size(30.dp)
+            .size(cellSize)
             .clip(shape)
             .background(if (isDiagonal) ImmersiveSurfaceVariant.copy(alpha = 0.5f) else ImmersiveSurfaceVariant)
             .border(

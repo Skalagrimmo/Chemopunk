@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.Enemy
 import com.example.data.Player
 import com.example.data.TileType
+import com.example.ui.theme.AcidYellow
 import com.example.ui.theme.ImmersiveBackground
 import com.example.ui.theme.ImmersiveSurface
 import com.example.ui.theme.ImmersiveSurfaceVariant
@@ -61,11 +62,11 @@ fun MinimapOverlay(
                     if (Pair(c, r) !in discovered) continue
                     val color: Color = when (row[c]) {
                         TileType.WALL -> ImmersiveSurfaceVariant
-                        TileType.FLOOR -> ImmersiveSurface
-                        TileType.TOXIC_POOL -> ToxicRed.copy(alpha = 0.8f)
+                        TileType.FLOOR -> Color(0xFF53646A)
+                        TileType.TOXIC_POOL -> Color(0xFF78B259)
                         TileType.INTERACTIVE -> ImmersiveTeal
-                        TileType.DOOR -> ImmersiveTeal.copy(alpha = 0.6f)
-                        else -> ImmersiveSurface
+                        TileType.DOOR -> AcidYellow.copy(alpha = 0.7f)
+                        TileType.EXTRACTION_LIFT -> AcidYellow
                     }
                     drawRect(color, Offset(c * cw, r * ch), Size(cw, ch))
                 }
@@ -74,7 +75,7 @@ fun MinimapOverlay(
                 val c = e.x.toInt().coerceIn(0, cols - 1)
                 val r = e.y.toInt().coerceIn(0, rows - 1)
                 if (Pair(c, r) in discovered) {
-                    drawRect(ToxicRed, Offset(c * cw, r * ch), Size(cw, ch))
+                    drawRect(if (e.isAlly) ImmersiveTeal else ToxicRed, Offset(c * cw, r * ch), Size(cw, ch))
                 }
             }
             val pc = player.x.toInt().coerceIn(0, cols - 1)
@@ -93,21 +94,21 @@ fun DayNightIndicator(
     modifier: Modifier = Modifier,
     onPhaseTint: (Color) -> Unit = {}
 ) {
-    val minute = remember { mutableStateOf(0L) }
+    val minute = remember { mutableStateOf((System.currentTimeMillis() / 60000L) % 1440) }
     LaunchedEffect(Unit) {
         while (true) {
             minute.value = (System.currentTimeMillis() / 60000L) % 1440
-            delay(1000)
+            delay(15000)
         }
     }
     val hour = ((minute.value / 60) % 24).toInt()
     val (phase, tint) = when (hour) {
-        in 5..7 -> "DAWN" to Color(0xFF3A2A4D).copy(alpha = 0.18f)
+        in 5..7 -> "DAWN" to Color(0xFF3A2A4D).copy(alpha = 0.08f)
         in 8..16 -> "DAY" to Color.Transparent
-        in 17..19 -> "DUSK" to Color(0xFF5A2A1A).copy(alpha = 0.20f)
-        else -> "NIGHT" to Color(0xFF0A1230).copy(alpha = 0.28f)
+        in 17..19 -> "DUSK" to Color(0xFF5A2A1A).copy(alpha = 0.09f)
+        else -> "NIGHT" to Color(0xFF0A1230).copy(alpha = 0.12f)
     }
-    onPhaseTint(tint)
+    LaunchedEffect(tint) { onPhaseTint(tint) }
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Text(
             text = "$phase ${hour.toString().padStart(2, '0')}:00",

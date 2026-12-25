@@ -247,7 +247,8 @@ class AsciiGlSurfaceView @JvmOverloads constructor(
         ditherStrength: Float = 1.0f,
         screenShakeIntensity: Float = 0f,
         screenShakeStartTime: Long = 0L,
-        enableSubPixel: Boolean = false
+        enableSubPixel: Boolean = false,
+        zoneId: String = "sector7"
     ) {
         playerX = player.x
         playerY = player.y
@@ -269,7 +270,8 @@ class AsciiGlSurfaceView @JvmOverloads constructor(
             zoomLevel = zoomLevel,
             scanlineIntensity = scanlineIntensity,
             ditherStrength = ditherStrength,
-            enableSubPixel = enableSubPixel
+            enableSubPixel = enableSubPixel,
+            zoneId = zoneId
         )
         renderer.updateState(snapshot)
     }

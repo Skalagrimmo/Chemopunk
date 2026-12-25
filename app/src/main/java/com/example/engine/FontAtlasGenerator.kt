@@ -13,7 +13,7 @@ object FontAtlasGenerator {
         'Y', 'Z', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'p',
         'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', '!', '?', '/', '\\', '|', '<',
         '>', '(', ')', '[', ']', '{', '}', '^', '_', '~', '`', '\'', '"', ';', ','
-    ) + listOf(IndustrialGlyphs.PLAYER, IndustrialGlyphs.VISOR, IndustrialGlyphs.HOSTILE, IndustrialGlyphs.TERMINAL, IndustrialGlyphs.LOCKER, IndustrialGlyphs.SWITCH, IndustrialGlyphs.BEACON, IndustrialGlyphs.VENDOR, IndustrialGlyphs.GATE, IndustrialGlyphs.SHADOW)
+    ) + listOf(IndustrialGlyphs.PLAYER, IndustrialGlyphs.VISOR, IndustrialGlyphs.HOSTILE, IndustrialGlyphs.TERMINAL, IndustrialGlyphs.LOCKER, IndustrialGlyphs.SWITCH, IndustrialGlyphs.BEACON, IndustrialGlyphs.VENDOR, IndustrialGlyphs.GATE, IndustrialGlyphs.SHADOW) + IndustrialSprites.codes
 
     private val indexByChar = asciiChars.withIndex().associate { it.value to it.index }
     private val fallbackIndex = indexByChar.getValue('?')
@@ -189,6 +189,20 @@ object FontAtlasGenerator {
             val cellStartX = col * cellSize
             val cellStartY = row * cellSize
 
+            val sprite = IndustrialSprites.pixels(charToDraw)
+            if (sprite != null) {
+                for (py in 0 until cellSize) {
+                    for (px in 0 until cellSize) {
+                        val argb = sprite[py * cellSize + px]
+                        val offset = ((cellStartY + py) * atlasSize + cellStartX + px) * 4
+                        rawGrid[offset] = (argb ushr 16).toByte()
+                        rawGrid[offset + 1] = (argb ushr 8).toByte()
+                        rawGrid[offset + 2] = argb.toByte()
+                        rawGrid[offset + 3] = (argb ushr 24).toByte()
+                    }
+                }
+                continue
+            }
             val pattern = getGlyph8x8Pattern(charToDraw)
 
             // Render 8x8 pattern scaled 2x to fill 16x16 cell centered

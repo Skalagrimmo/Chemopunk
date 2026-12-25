@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Inventory
@@ -29,13 +30,21 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -56,11 +65,7 @@ import com.example.ui.theme.ImmersiveTextMuted
 import com.example.ui.theme.PhosphorGreen
 import com.example.ui.theme.ToxicRed
 
-/**
- * Smartphone-Optimized Cyberpunk HUD Header.
- * Rebuilt for crystal-clear readability, comfortable spacing,
- * and high-contrast tactile feedback on handheld displays.
- */
+/** Compact field instrument panel: vital signs first, four primary tools, secondary menu. */
 @Composable
 fun HudOverlay(
     player: Player,
@@ -78,436 +83,134 @@ fun HudOverlay(
     onToggleAudioMute: () -> Unit = {},
     isEncumbered: Boolean = false
 ) {
+    var toolsOpen by remember { mutableStateOf(false) }
+    val compact = LocalConfiguration.current.screenHeightDp < 460
+    val hpFraction = (player.hp.toFloat() / player.maxHp.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val toxFraction = (player.toxicity.toFloat() / player.maxToxicity.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val expNeeded = (player.level * 100).coerceAtLeast(100)
+    val expCurrent = player.exp % expNeeded
+
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(ImmersiveSurface)
-            .border(
-                1.dp,
-                ImmersiveSurfaceVariant,
-                RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
-            )
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+        modifier = Modifier.fillMaxWidth().background(ImmersiveSurface)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // Top Header Row: System Identity + Quick Control Actions
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Left: Player Identity Badge & Credits
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f, fill = false)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(ImmersiveTeal)
-                        .border(1.dp, PhosphorGreen, RoundedCornerShape(8.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "ISO",
-                        color = ImmersiveBackground,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 9.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(
-                            text = player.name,
-                            color = ImmersiveText,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(AcidYellow.copy(alpha = 0.2f))
-                                .border(0.8.dp, AcidYellow, RoundedCornerShape(4.dp))
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                text = "L${player.level}",
-                                color = AcidYellow,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 9.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(
-                            text = "▣ $zoneName",
-                            color = ImmersiveAccentOrange,
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "◈ ${player.credits} CR",
-                            color = PhosphorGreen,
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (audioProfile.isMuted) "MUTED" else "DSP ON",
-                            color = if (audioProfile.dangerLevel > 0.4f) ToxicRed else ImmersiveTextMuted,
-                            fontSize = 8.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-
-                    companions.forEach { cmp ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text("⚑ ${cmp.name}", color = ImmersiveTeal, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
-                            Text(
-                                "HP ${cmp.hp}/${cmp.maxHp}",
-                                color = ImmersiveTextMuted,
-                                fontSize = 8.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
-                            Text(
-                                "LOY ${cmp.loyalty}",
-                                color = PhosphorGreen,
-                                fontSize = 8.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                    }
-
-                    if (isEncumbered) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "⚠ OVER-ENCUMBERED",
-                            color = ToxicRed,
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            // Identity stays on a full-width row instead of competing with eight small buttons.
+            Column(Modifier.weight(1f)) {
+                Text(player.name, color = ImmersiveText, fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(zoneName, color = ImmersiveAccentOrange, fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-
-            // Right: Tactile Quick Action Buttons for Smartphone
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(end = 4.dp)) {
+                Text("LV ${player.level}  •  ${player.credits} CR",
+                    color = AcidYellow, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1)
+                if (!compact) Text("XP $expCurrent/$expNeeded", color = ImmersiveTextMuted,
+                    fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+            }
+            Box {
                 IconButton(
-                    onClick = onToggleAudioMute,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(ImmersiveSurfaceVariant)
-                        .border(0.8.dp, ImmersiveTeal.copy(alpha = 0.3f), CircleShape)
-                        .testTag("btn_toggle_audio")
+                    onClick = { toolsOpen = true },
+                    modifier = Modifier.size(38.dp).testTag("btn_hud_tools")
                 ) {
-                    Icon(
-                        imageVector = if (audioProfile.isMuted) Icons.AutoMirrored.Filled.VolumeMute else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = "Toggle Audio",
-                        tint = if (audioProfile.isMuted) ImmersiveTextMuted else ImmersiveTeal,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    Icon(Icons.Default.MoreVert, contentDescription = "More tools", tint = ImmersiveTeal)
                 }
-
-                IconButton(
-                    onClick = onTogglePalette,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(ImmersiveSurfaceVariant)
-                        .border(0.8.dp, ImmersiveTeal.copy(alpha = 0.3f), CircleShape)
-                        .testTag("btn_toggle_palette")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ColorLens,
-                        contentDescription = "Palette",
-                        tint = ImmersiveTeal,
-                        modifier = Modifier.size(14.dp)
+                DropdownMenu(expanded = toolsOpen, onDismissRequest = { toolsOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (audioProfile.isMuted) "Unmute audio" else "Mute audio") },
+                        leadingIcon = { Icon(if (audioProfile.isMuted) Icons.AutoMirrored.Filled.VolumeMute else Icons.AutoMirrored.Filled.VolumeUp, null) },
+                        onClick = { toolsOpen = false; onToggleAudioMute() },
+                        modifier = Modifier.testTag("btn_toggle_audio")
                     )
-                }
-
-                IconButton(
-                    onClick = onOpenQuests,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(ImmersiveSurfaceVariant)
-                        .border(0.8.dp, ImmersiveAccentOrange.copy(alpha = 0.5f), CircleShape)
-                        .testTag("btn_quests")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Flag,
-                        contentDescription = "Quests",
-                        tint = ImmersiveAccentOrange,
-                        modifier = Modifier.size(14.dp)
+                    DropdownMenuItem(
+                        text = { Text("Change palette") },
+                        leadingIcon = { Icon(Icons.Default.ColorLens, null) },
+                        onClick = { toolsOpen = false; onTogglePalette() },
+                        modifier = Modifier.testTag("btn_toggle_palette")
                     )
-                }
-
-                IconButton(
-                    onClick = onOpenSkills,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(ImmersiveSurfaceVariant)
-                        .border(0.8.dp, ImmersiveTeal.copy(alpha = 0.5f), CircleShape)
-                        .testTag("btn_skills")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Shield,
-                        contentDescription = "Skills",
-                        tint = ImmersiveTeal,
-                        modifier = Modifier.size(14.dp)
+                    DropdownMenuItem(
+                        text = { Text("Story archive") },
+                        leadingIcon = { Icon(Icons.Default.Description, null) },
+                        onClick = { toolsOpen = false; onOpenStoryNotes() },
+                        modifier = Modifier.testTag("btn_story")
                     )
-                }
-
-                IconButton(
-                    onClick = onOpenSynthesis,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(ImmersiveSurfaceVariant)
-                        .border(0.8.dp, ImmersiveAccentOrange.copy(alpha = 0.5f), CircleShape)
-                        .testTag("btn_synthesis")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Science,
-                        contentDescription = "Chem Synthesis",
-                        tint = ImmersiveAccentOrange,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = onOpenInventory,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(ImmersiveSurfaceVariant)
-                        .border(0.8.dp, ImmersiveTeal.copy(alpha = 0.5f), CircleShape)
-                        .testTag("btn_inventory")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Inventory,
-                        contentDescription = "Inventory",
-                        tint = ImmersiveTeal,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = onOpenStoryNotes,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(ImmersiveSurfaceVariant)
-                        .border(0.8.dp, ImmersiveAccentOrange.copy(alpha = 0.5f), CircleShape)
-                        .testTag("btn_story")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Description,
-                        contentDescription = "Story",
-                        tint = ImmersiveAccentOrange,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = onOpenMarkdownEditor,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(ImmersiveSurfaceVariant)
-                        .border(0.8.dp, AcidYellow.copy(alpha = 0.5f), CircleShape)
-                        .testTag("btn_md_editor")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Code,
-                        contentDescription = "MD Editor",
-                        tint = AcidYellow,
-                        modifier = Modifier.size(14.dp)
+                    DropdownMenuItem(
+                        text = { Text("Markdown editor") },
+                        leadingIcon = { Icon(Icons.Default.Code, null) },
+                        onClick = { toolsOpen = false; onOpenMarkdownEditor() },
+                        modifier = Modifier.testTag("btn_md_editor")
                     )
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        // Dual Smartphone Status Gauges (HP & Toxicity)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // HP Gauge
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(ImmersiveBackground)
-                    .border(0.8.dp, ImmersiveTeal.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Favorite,
-                            contentDescription = null,
-                            tint = ImmersiveTeal,
-                            modifier = Modifier.size(11.dp)
-                        )
-                        Text(
-                            text = "HEALTH",
-                            color = ImmersiveTeal,
-                            fontSize = 9.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Text(
-                        text = "${player.hp}/${player.maxHp}",
-                        color = ImmersiveText,
-                        fontSize = 9.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                LinearProgressIndicator(
-                    progress = { (player.hp.toFloat() / player.maxHp.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = ImmersiveTeal,
-                    trackColor = Color(0xFF0C2B28)
-                )
-            }
-
-            // Toxicity / Radiation Gauge
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(ImmersiveBackground)
-                    .border(0.8.dp, ToxicRed.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Warning,
-                            contentDescription = null,
-                            tint = ToxicRed,
-                            modifier = Modifier.size(11.dp)
-                        )
-                        Text(
-                            text = "TOXICITY",
-                            color = ToxicRed,
-                            fontSize = 9.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Text(
-                        text = "${player.toxicity}%",
-                        color = ToxicRed,
-                        fontSize = 9.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                LinearProgressIndicator(
-                    progress = { (player.toxicity.toFloat() / player.maxToxicity.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = ToxicRed,
-                    trackColor = Color(0xFF330005)
-                )
-            }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            VitalGauge("HEALTH", "${player.hp}/${player.maxHp}", hpFraction,
+                if (hpFraction < 0.3f) ToxicRed else ImmersiveTeal, Modifier.weight(1f))
+            VitalGauge("TOXICITY", "${player.toxicity}%", toxFraction,
+                if (toxFraction > 0.6f) ToxicRed else AcidYellow, Modifier.weight(1f))
         }
 
-        Spacer(modifier = Modifier.height(3.dp))
-
-        // Slim EXP Progression Bar for Mobile
-        val expNeeded = if (player.level > 0) player.level * 100 else 100
-        val expCurrent = player.exp % expNeeded
-        val expProgress = (expCurrent.toFloat() / expNeeded.toFloat()).coerceIn(0f, 1f)
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
-                .background(ImmersiveBackground)
-                .border(0.8.dp, AcidYellow.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = "EXP",
-                color = AcidYellow,
-                fontSize = 8.5.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold
-            )
-            LinearProgressIndicator(
-                progress = { expProgress },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
-                color = AcidYellow,
-                trackColor = Color(0xFF262305)
-            )
-            Text(
-                text = "$expCurrent / $expNeeded",
-                color = ImmersiveTextMuted,
-                fontSize = 8.5.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.SemiBold
-            )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+            HudTool("PACK", Icons.Default.Inventory, "btn_inventory", ImmersiveTeal,
+                onOpenInventory, Modifier.weight(1f), compact)
+            HudTool("QUESTS", Icons.Default.Flag, "btn_quests", ImmersiveAccentOrange,
+                onOpenQuests, Modifier.weight(1f), compact)
+            HudTool("SKILLS", Icons.Default.Shield, "btn_skills", ImmersiveTeal,
+                onOpenSkills, Modifier.weight(1f), compact)
+            HudTool("CHEMS", Icons.Default.Science, "btn_synthesis", ImmersiveAccentOrange,
+                onOpenSynthesis, Modifier.weight(1f), compact)
         }
+
+        if (!compact && (isEncumbered || player.statusEffects.isNotEmpty() || companions.isNotEmpty())) {
+            val indicators = buildList {
+                if (isEncumbered) add("OVER-ENCUMBERED")
+                player.statusEffects.forEach { add("${it.name} ${it.durationTurns}t") }
+                companions.forEach { add("${it.name} ${it.hp}/${it.maxHp}") }
+            }.joinToString("  •  ")
+            Text(indicators, color = if (isEncumbered) ToxicRed else ImmersiveTextMuted,
+                fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        LinearProgressIndicator(progress = { expCurrent.toFloat() / expNeeded },
+            modifier = Modifier.fillMaxWidth().height(2.dp), color = AcidYellow,
+            trackColor = ImmersiveBackground)
+    }
+}
+
+@Composable
+private fun VitalGauge(label: String, value: String, progress: Float, tint: Color, modifier: Modifier) {
+    val shape = RoundedCornerShape(4.dp)
+    Column(
+        modifier = modifier.clip(shape).background(ImmersiveBackground)
+            .border(1.dp, tint.copy(alpha = 0.4f), shape).padding(horizontal = 6.dp, vertical = 3.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace)
+            Text(value, color = ImmersiveText, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace)
+        }
+        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(5.dp),
+            color = tint, trackColor = ImmersiveSurfaceVariant)
+    }
+}
+
+@Composable
+private fun HudTool(label: String, icon: ImageVector, tag: String, tint: Color,
+                    onClick: () -> Unit, modifier: Modifier, compact: Boolean) {
+    val shape = RoundedCornerShape(5.dp)
+    Row(
+        modifier = modifier.height(if (compact) 30.dp else 40.dp).clip(shape)
+            .background(ImmersiveSurfaceVariant).border(1.dp, tint.copy(alpha = 0.36f), shape)
+            .clickable(onClick = onClick).testTag(tag),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(3.dp))
+        Text(label, color = ImmersiveText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

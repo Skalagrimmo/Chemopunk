@@ -5,6 +5,8 @@ import com.example.engine.AsciiShaders
 import com.example.engine.FontAtlasGenerator
 import com.example.engine.IndustrialGlyphs
 import com.example.engine.IndustrialWorldArt
+import com.example.engine.IndustrialSprites
+import com.example.engine.IndustrialZoneArt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -14,6 +16,52 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class AsciiGlRendererTest {
+
+    @Test
+    fun coloredSpritesKeepTheirPaletteAndTransparentPixelsInTheExistingAtlas() {
+        val atlas = FontAtlasGenerator.buildAtlasRgba()
+        val spriteIds = IndustrialSprites.codes
+        val indices = spriteIds.map { FontAtlasGenerator.getGlyphIndex(it) }
+        assertEquals(spriteIds.size, indices.distinct().size)
+        assertTrue(indices.all { it in 16..255 })
+        for (code in spriteIds) {
+            val pixels = IndustrialSprites.pixels(code)!!
+            assertEquals(256, pixels.size)
+            assertTrue(pixels.any { it ushr 24 == 0 })
+            assertTrue(pixels.any { it ushr 24 == 255 })
+            val i = FontAtlasGenerator.getGlyphIndex(code)
+            for (p in pixels.indices) {
+                val offset = (((i / 16 * 16 + p / 16) * 256) + i % 16 * 16 + p % 16) * 4
+                val argb = ((atlas[offset + 3].toInt() and 255) shl 24) or
+                    ((atlas[offset].toInt() and 255) shl 16) or
+                    ((atlas[offset + 1].toInt() and 255) shl 8) or
+                    (atlas[offset + 2].toInt() and 255)
+                assertEquals(pixels[p], argb)
+            }
+        }
+        assertTrue(IndustrialSprites.pixels(IndustrialSprites.EXPLORER)!!.filter { it != 0 }.distinct().size > 4)
+        assertTrue(AsciiShaders.FRAGMENT_SHADER.contains("v_FgColor.rgb * atlasSample.rgb"))
+        assertEquals(IndustrialSprites.DRONE, IndustrialSprites.enemyGlyph("drone_01", false))
+        assertEquals(IndustrialSprites.MUTANT, IndustrialSprites.enemyGlyph("mutant_01", false))
+        assertEquals(IndustrialSprites.SCIENTIST, IndustrialSprites.enemyGlyph("ally", true))
+        assertEquals(IndustrialSprites.RAIDER, IndustrialSprites.enemyGlyph("raider", false))
+    }
+
+    @Test
+    fun threeRegionMaterialsAreDifferentAndUseExistingAtlasSlots() {
+        val themes = listOf("sector7", "sewers", "surface").map { IndustrialZoneArt.fromZoneId(it) }
+        assertEquals(3, themes.map { it.floor }.distinct().size)
+        assertEquals(3, themes.map { it.floorMask }.distinct().size)
+        assertEquals(IndustrialZoneArt.LAB, IndustrialZoneArt.fromZoneId("unknown"))
+        val buffer = AsciiCharacterBuffer(maxQuads = 8)
+        val art = IndustrialWorldArt(buffer, 1.5f, 1.5f, 1f, 1f, 1f, 1f)
+        art.materialDiamond(100f, 200f, 34f, 17f, themes[1].floor, themes[1].floorDetail, themes[1].floorMask)
+        art.sprite(100f, 180f, 17f, 21f, IndustrialSprites.EXPLORER)
+        val data = buffer.finishWrite()
+        assertEquals(12, buffer.vertexCount)
+        assertEquals(1f, data.get(AsciiCharacterBuffer.BG_OFFSET + 3), 0.001f)
+        assertEquals(0f, data.get(6 * AsciiCharacterBuffer.FLOATS_PER_VERTEX + AsciiCharacterBuffer.BG_OFFSET + 3), 0.001f)
+    }
 
     @Test
     fun atlasUsesTransparentAlphaAndUniqueIndustrialGlyphs() {

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -68,6 +70,7 @@ fun AsciiGlIsometricView(
     screenShakeIntensity: Float = 0f,
     screenShakeStartTime: Long = 0L,
     enableSubPixel: Boolean = false,
+    zoneId: String = "sector7",
     onTileTapped: (Int, Int) -> Unit,
     onLongPress: (Float, Float, Int, Int) -> Unit = { _, _, _, _ -> },
     onDropFlare: () -> Unit = {},
@@ -76,7 +79,7 @@ fun AsciiGlIsometricView(
     modifier: Modifier = Modifier
 ) {
     var surfaceViewRef by remember { mutableStateOf<AsciiGlSurfaceView?>(null) }
-    var scanlineIntensity by remember { mutableFloatStateOf(0.55f) }
+    var scanlineIntensity by remember { mutableFloatStateOf(0.0f) }
     var ditherStrength by remember { mutableFloatStateOf(1.0f) }
     var currentZoom by remember { mutableFloatStateOf(AsciiGlSurfaceView.DEFAULT_ZOOM) }
 
@@ -131,7 +134,8 @@ fun AsciiGlIsometricView(
                     ditherStrength = ditherStrength,
                     screenShakeIntensity = screenShakeIntensity,
                     screenShakeStartTime = screenShakeStartTime,
-                    enableSubPixel = enableSubPixel
+                    enableSubPixel = enableSubPixel,
+                    zoneId = zoneId
                 )
             },
             modifier = Modifier
@@ -139,10 +143,10 @@ fun AsciiGlIsometricView(
                 .testTag("ascii_opengl_surface_view")
         )
 
-        // Camera, Flare & Shader Post-Process Controls in Top-Right
+        // Camera toolbar stays left of the day/night clock
         Box(
             modifier = Modifier
-                .align(Alignment.TopEnd)
+                .align(Alignment.TopStart)
                 .padding(10.dp)
         ) {
             Row(
@@ -275,30 +279,46 @@ fun AsciiGlIsometricView(
             }
         }
 
-        // Active Target Selection Banner in Top-Left
+        // Selected tile and target live below the viewport, opposite the minimap
         if (selectedTile != null) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp)
+                    .widthIn(max = 190.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(ImmersiveSurface.copy(alpha = 0.88f))
                     .border(1.dp, AcidYellow.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
+                val targetName = if (selectedTile !in discoveredTiles) "Unexplored" else {
+                    enemies.firstOrNull { it.isAlive && it.x.toInt() == selectedTile.first && it.y.toInt() == selectedTile.second }?.name
+                        ?: interactiveObjects[selectedTile]?.type?.label
+                        ?: when (mapGrid.getOrNull(selectedTile.second)?.getOrNull(selectedTile.first)) {
+                            TileType.TOXIC_POOL -> "Toxic pool"
+                            TileType.EXTRACTION_LIFT -> "Extraction lift"
+                            TileType.DOOR -> "Door"
+                            TileType.WALL -> "Wall"
+                            TileType.INTERACTIVE -> "Equipment"
+                            else -> "Ground"
+                        }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "TARGET: (${selectedTile.first}, ${selectedTile.second})",
+                        text = targetName,
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         color = AcidYellow,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace
                     )
                     IconButton(
                         onClick = onClearSelection,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(28.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,

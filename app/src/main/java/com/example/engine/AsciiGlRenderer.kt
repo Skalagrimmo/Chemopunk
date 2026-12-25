@@ -47,7 +47,8 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
         val zoomLevel: Float = 1.05f,
         val scanlineIntensity: Float = 0.55f,
         val ditherStrength: Float = 1.0f,
-        val enableSubPixel: Boolean = false
+        val enableSubPixel: Boolean = false,
+        val zoneId: String = "sector7"
     )
 
     private val stateLock = Any()
@@ -823,25 +824,21 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
         val hw = AsciiCharacterBuffer.TILE_WIDTH * 0.5f * zoom
         val hh = AsciiCharacterBuffer.TILE_HEIGHT * 0.5f * zoom
         val art = worldArt(gx, gy, lighting)
+        val theme = IndustrialZoneArt.fromZoneId(currentSnapshot.zoneId)
         if (tile == TileType.WALL) {
-            art.wall(x, y, hw, hh, AsciiCharacterBuffer.WALL_HEIGHT * zoom, isSelected)
+            art.wall(x, y, hw, hh, AsciiCharacterBuffer.WALL_HEIGHT * zoom, isSelected, theme)
             return
         }
 
         // Each ground slab is bounded by its four projected grid corners.
         val variation = (gridX * 31 + gridY * 17) and 3
-        val floorColor = when (variation) {
-            0 -> 0x47565D
-            1 -> 0x4D5B61
-            2 -> 0x46545B
-            else -> 0x505E65
-        }
-        art.diamond(x, y, hw, hh, if (isSelected) 0xE4BB60 else 0x202B31)
-        art.diamond(x, y, hw - 1.8f * zoom, hh - 1f * zoom, floorColor)
+        val floorColor = if (variation < 2) theme.floor else theme.floorAlt
+        art.diamond(x, y, hw, hh, if (isSelected) 0xE4BB60 else theme.seam)
+        art.materialDiamond(x, y, hw - 1.8f * zoom, hh - 1f * zoom,
+            floorColor, theme.floorDetail, theme.floorMask)
         when (tile) {
             TileType.FLOOR -> {
-                // A sparse industrial fastener/seam motif and subtle engagement marks.
-                if (variation == 0) art.glyph(x, y + 2f * zoom, 6f * zoom, 4f * zoom, '-', 0x74858B, 0.48f)
+                // A subtle ground-plane engagement mark.
                 val dx = gx - camX
                 val dy = gy - camY
                 val dist2 = dx * dx + dy * dy
@@ -851,12 +848,12 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
             }
             TileType.TOXIC_POOL -> {
                 art.diamond(x, y, hw * 0.90f, hh * 0.87f, 0x163B2A)
-                art.diamond(x, y, hw * 0.75f, hh * 0.66f, 0x37844D)
+                art.materialDiamond(x, y, hw * 0.75f, hh * 0.66f, 0x37844D, 0x78B259, IndustrialSprites.RIPPLE)
                 val pulse = sin(animTime * 4f + gridX + gridY) * 0.2f + 0.8f
                 art.glyph(x, y + 2f * zoom, 19f * zoom, 9f * zoom, '~', 0x9BE86A, pulse, true)
             }
             TileType.EXTRACTION_LIFT -> {
-                art.diamond(x, y, hw * 0.91f, hh * 0.89f, 0xBA8B38)
+                art.materialDiamond(x, y, hw * 0.91f, hh * 0.89f, 0xBA8B38, 0x2B3031, IndustrialSprites.CAUTION)
                 art.diamond(x, y, hw * 0.73f, hh * 0.67f, 0x303F47)
                 art.glyph(x, y + 3f * zoom, 11f * zoom, 14f * zoom, '^', 0xFAD476, 1f, true)
             }
@@ -871,22 +868,23 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
             TileType.INTERACTIVE -> {
                 val prop = currentSnapshot.interactiveObjects[gridX to gridY]
                 val glyph = when (prop?.type) {
-                    InteractiveObjectType.TERMINAL -> IndustrialGlyphs.TERMINAL
-                    InteractiveObjectType.LOCKER -> IndustrialGlyphs.LOCKER
-                    InteractiveObjectType.SWITCH -> IndustrialGlyphs.SWITCH
-                    InteractiveObjectType.BEACON -> IndustrialGlyphs.BEACON
-                    InteractiveObjectType.MERCHANT -> IndustrialGlyphs.VENDOR
-                    InteractiveObjectType.ZONE_EXIT -> IndustrialGlyphs.GATE
-                    null -> IndustrialGlyphs.TERMINAL
-                }
-                val color = when {
-                    prop?.locked == true -> 0xDAAA52
-                    prop?.isUsed == true -> 0x829494
-                    prop?.type == InteractiveObjectType.BEACON -> 0xA6EC70
-                    else -> 0x6BBFBA
+                    InteractiveObjectType.TERMINAL -> IndustrialSprites.CONSOLE
+                    InteractiveObjectType.LOCKER -> IndustrialSprites.SUPPLIES
+                    InteractiveObjectType.SWITCH -> IndustrialSprites.BREAKER
+                    InteractiveObjectType.BEACON -> IndustrialSprites.RESCUE
+                    InteractiveObjectType.MERCHANT -> IndustrialSprites.MARKET
+                    InteractiveObjectType.ZONE_EXIT -> IndustrialSprites.TRANSIT
+                    null -> IndustrialSprites.CONSOLE
                 }
                 art.diamond(x, y, hw * 0.59f, hh * 0.60f, 0x151E24)
-                art.glyph(x, y - 15f * zoom, 15f * zoom, 18f * zoom, glyph, color, 1f, true)
+                art.sprite(x, y - 17f * zoom, 18f * zoom, 19f * zoom, glyph)
+                // Small status lamp preserves the distinction without repainting the sprite.
+                val lamp = when {
+                    prop?.locked == true -> 0xF1CB66
+                    prop?.isUsed == true -> 0x829494
+                    else -> 0x78D7C8
+                }
+                art.rect(x + 12f * zoom, y - 4f * zoom, 2f * zoom, 1.5f * zoom, lamp)
             }
             TileType.WALL -> Unit
         }
@@ -899,8 +897,7 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
         val (x, y) = characterBuffer.gridToIso(player.x, player.y, 0f, centerX, centerY, player.x, player.y, zoom)
         val art = worldArt(player.x, player.y, lighting, 1.1f)
         art.diamond(x, y, 17f * zoom, 7f * zoom, 0x0F171A, 0.84f)
-        art.glyph(x, y - 18f * zoom, 15f * zoom, 20f * zoom, IndustrialGlyphs.PLAYER, 0xD1DDE0, 1f, true)
-        art.glyph(x, y - 18f * zoom, 15f * zoom, 20f * zoom, IndustrialGlyphs.VISOR, 0x56E3D2, 1f, true)
+        art.sprite(x, y - 19f * zoom, 17f * zoom, 21f * zoom, IndustrialSprites.EXPLORER)
 
         // A small directional marker on the current tile shows torch heading without covering equipment.
         val rad = Math.toRadians(player.angleDegrees.toDouble())
@@ -918,11 +915,12 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
         if (x < -margin || x > surfaceWidth + margin || y < -margin || y > surfaceHeight + margin) return
         val art = worldArt(enemy.x, enemy.y, lighting, 0.85f)
         art.diamond(x, y, 17f * zoom, 7f * zoom, if (isSelected) 0xBC903D else 0x15191C, 0.9f)
-        art.glyph(x, y - 16f * zoom, 15f * zoom, 19f * zoom,
-            if (enemy.isAlly) IndustrialGlyphs.PLAYER else IndustrialGlyphs.HOSTILE,
-            if (enemy.isAlly) 0x70C5CF else 0xD88262, 1f, true)
-        // The original type glyph remains visible as a small unit emblem.
-        art.glyph(x, y - 16f * zoom, 6f * zoom, 6f * zoom, enemy.asciiGlyph, 0x243039)
+        val sprite = IndustrialSprites.enemyGlyph(enemy.id, enemy.isAlly)
+        val drone = sprite == IndustrialSprites.DRONE
+        val bob = if (drone) sin(animTime * 3f) * 2f * zoom else 0f
+        art.sprite(x, y - (if (drone) 24f else 19f) * zoom + bob,
+            (if (sprite == IndustrialSprites.MUTANT || drone) 20f else 17f) * zoom,
+            21f * zoom, sprite)
         val health = (enemy.hp.toFloat() / enemy.maxHp.coerceAtLeast(1)).coerceIn(0f, 1f)
         if (health < 1f || isSelected) {
             val width = 28f * zoom

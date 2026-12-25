@@ -250,7 +250,7 @@ object AsciiShaders {
             vec3 lightTint = lightRgb / max(maxLightChan, 0.55);
 
             // Apply dynamic lighting and photon color to foreground & background
-            vec3 litFg = mix(ambientShadowTint * 1.8, v_FgColor.rgb * lightTint * lightIntensity, shadowCoeff * 0.85 + 0.15);
+            vec3 litFg = mix(ambientShadowTint * 1.8, v_FgColor.rgb * atlasSample.rgb * lightTint * lightIntensity, shadowCoeff * 0.85 + 0.15);
             vec3 litBg = mix(ambientShadowTint, v_BgColor.rgb * lightTint * (lightIntensity * 0.85), shadowCoeff);
 
             // Composite character glyph over background tile
