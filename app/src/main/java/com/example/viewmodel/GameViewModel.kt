@@ -12,6 +12,8 @@ import com.example.data.InteractiveObject
 import com.example.data.InteractiveObjectType
 import com.example.data.Item
 import com.example.data.ItemType
+import com.example.data.GameEvent
+import com.example.data.MapConnectivity
 import com.example.data.MarkdownParser
 import com.example.data.NpcState
 import com.example.data.Player
@@ -195,17 +197,23 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
      * Scatters interactive world props (terminals, lockers, switches, beacons) onto FLOOR tiles,
      * converting them to the INTERACTIVE tile type so they render and can be triggered on tap.
      */
-    private fun injectInteractiveObjects(mapGrid: List<List<TileType>>): Pair<List<List<TileType>>, Map<Pair<Int, Int>, InteractiveObject>> {
+    private fun injectInteractiveObjects(mapGrid: List<List<TileType>>, reserved: Set<Pair<Int, Int>>): Pair<List<List<TileType>>, Map<Pair<Int, Int>, InteractiveObject>> {
         if (mapGrid.isEmpty()) return Pair(mapGrid, emptyMap())
-        val floorTiles = mutableListOf<Pair<Int, Int>>()
-        for (r in mapGrid.indices) {
-            for (c in mapGrid[r].indices) {
-                if (mapGrid[r][c] == TileType.FLOOR) floorTiles.add(Pair(c, r))
-            }
+        val candidates = MapConnectivity.propCandidates(mapGrid, reserved)
+        val safe = MapConnectivity.safeCells(mapGrid)
+        val start = reserved.firstOrNull { it in safe } ?: safe.firstOrNull()
+            ?: return Pair(mapGrid, emptyMap())
+        val blocked = mutableSetOf<Pair<Int, Int>>()
+        fun choose(preferredIndex: Int): Pair<Int, Int>? {
+            return candidates.indices.sortedBy { kotlin.math.abs(it - preferredIndex) }
+                .asSequence().map { candidates[it] }
+                .filter { it !in blocked }
+                .firstOrNull { candidate ->
+                    val proposed = blocked + candidate
+                    MapConnectivity.reachable(mapGrid, start, proposed) == safe - proposed
+                }?.also { blocked.add(it) }
         }
-        if (floorTiles.size < 4) return Pair(mapGrid, emptyMap())
-
-        val picks = listOf(3, 8, 13, 18).mapNotNull { floorTiles.getOrNull(it) }
+        val picks = listOf(3, 8, 13, 18).mapNotNull { choose(it) }
         val types = listOf(
             InteractiveObjectType.TERMINAL,
             InteractiveObjectType.LOCKER,
@@ -233,8 +241,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
-        if (floorTiles.size >= 5) {
-            val mPos = floorTiles[floorTiles.size / 2]
+        choose(candidates.size / 2)?.let { mPos ->
             if (mPos !in result.keys) {
                 mutable[mPos.second][mPos.first] = TileType.INTERACTIVE
                 result[mPos] = InteractiveObject(
@@ -246,8 +253,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
-        if (floorTiles.size >= 6) {
-            val zPos = floorTiles[floorTiles.size - 1]
+        choose(candidates.lastIndex)?.let { zPos ->
             if (zPos !in result.keys) {
                 mutable[zPos.second][zPos.first] = TileType.INTERACTIVE
                 result[zPos] = InteractiveObject(
@@ -856,7 +862,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
             val scaledEnemies = initializeNpcStateMachines(baseEnemies, procResult.grid)
 
-            val (gridWithObjects, interactiveObjectsMap) = injectInteractiveObjects(procResult.grid)
+            val (gridWithObjects, interactiveObjectsMap) = injectInteractiveObjects(procResult.grid,
+                setOf(procResult.playerStart.first.toInt() to procResult.playerStart.second.toInt()) +
+                    procResult.enemySpawns.map { it.first.toInt() to it.second.toInt() })
 
             val tintedLights = buildList {
                 add(LightSource(
@@ -984,17 +992,19 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 maxToxicity = data.config.maxToxicity,
                 credits = data.config.startingCredits,
                 equippedWeapon = startingWeapon,
-                x = 1.5f,
-                y = 1.5f
+                x = data.playerStart.first,
+                y = data.playerStart.second
             )
 
             val initialLogs = listOf(
                 CombatLogEntry("Initialized Sector 7 - Chemical Wasteland."),
                 CombatLogEntry("Room Database inventory engine loaded & synchronized."),
-                CombatLogEntry("Dynamic Lighting Engine active (Point lights, Flares, Torches, FOV).")
-            )
+                CombatLogEntry("Dynamic Lighting Engine active (Point lights, Flares, Torches, FOV)."),
+                CombatLogEntry("Amber doorways are open. Walk through to explore connected rooms.")
+            ) + data.events.filterIsInstance<GameEvent.ScriptLog>().filter { it.isCritical }
+                .map { CombatLogEntry(it.message, isCritical = true) }
 
-            val initialDiscovered = computeFov(1, 1)
+            val initialDiscovered = computeFov(player.x.toInt(), player.y.toInt())
 
             // Seed initial map point light sources (Wall torches & Emergency beacons)
             val initialLights = mutableListOf<LightSource>(
@@ -1049,7 +1059,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             val initialEnemies = initializeNpcStateMachines(scaledEnemies, data.mapGrid)
             val initialQueue = buildTurnCombatQueue(player, initialEnemies, round = 1, currentActiveId = "player", combatActive = false)
 
-            val (gridWithObjects, interactiveObjectsMap) = injectInteractiveObjects(data.mapGrid)
+            val (gridWithObjects, interactiveObjectsMap) = injectInteractiveObjects(data.mapGrid,
+                setOf(player.x.toInt() to player.y.toInt()) + initialEnemies.map { it.x.toInt() to it.y.toInt() })
             val initialQuests = buildInitialQuests()
             val isEnc = computeEncumbered(
                 roomInventory = _uiState.value.roomInventory,
@@ -1198,7 +1209,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val enemy = state.activeEnemies.firstOrNull { it.isAlive && it.x.toInt() == gridX && it.y.toInt() == gridY }
         if (enemy != null && pos in state.discoveredTiles) {
             if (enemy.isAlly) {
-                _uiState.update { it.copy(selectedTile = pos) }
+                val allyDx = gridX - player.x.toInt()
+                val allyDy = gridY - player.y.toInt()
+                if (allyDx in -1..1 && allyDy in -1..1 && (allyDx != 0 || allyDy != 0)) {
+                    movePlayerIsometric(allyDx, allyDy)
+                } else {
+                    _uiState.update { it.copy(selectedTile = pos) }
+                }
                 return
             }
             if (state.turnQueueState.isCombatActive) {
@@ -1837,10 +1854,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val before = _uiState.value
         val inCombat = before.turnQueueState.isCombatActive
         val occupant = before.activeEnemies.firstOrNull { it.isAlive && it.x.toInt() == tileC && it.y.toInt() == tileR }
-        if (occupant != null) {
-            if (!occupant.isAlly) {
-                if (inCombat) selectCombatTarget(occupant.id) else engageHostiles(occupant)
-            }
+        if (occupant != null && !occupant.isAlly) {
+            if (inCombat) selectCombatTarget(occupant.id) else engageHostiles(occupant)
             return
         }
         val px = before.player.x.toInt()
@@ -1870,13 +1885,18 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val updatedPlayer = _uiState.value.player.copy(x = newX, y = newY, toxicity = tox)
-                val rebuilt = buildTurnCombatQueue(updatedPlayer, _uiState.value.activeEnemies)
+                // A companion cannot permanently block a one-cell passage.
+                val movedEnemies = if (occupant?.isAlly == true) before.activeEnemies.map {
+                    if (it.id == occupant.id) it.copy(x = before.player.x, y = before.player.y) else it
+                } else before.activeEnemies
+                val rebuilt = buildTurnCombatQueue(updatedPlayer, movedEnemies)
                 val refreshedQueue = if (inCombat) MapCombatRules.spendMove(rebuilt) else rebuilt
                 val refreshedQuests = updateQuestsProgress(_uiState.value.copy(player = updatedPlayer))
 
                 _uiState.update { state ->
                     state.copy(
                         player = updatedPlayer,
+                        activeEnemies = movedEnemies,
                         discoveredTiles = newDiscovered,
                         combatLogs = logs,
                         turnQueueState = refreshedQueue,

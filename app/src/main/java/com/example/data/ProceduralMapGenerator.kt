@@ -28,7 +28,8 @@ object ProceduralMapGenerator {
         val rooms = generateRooms(width, height, roomMinSize, roomMaxSize, rng)
         carveRooms(grid, rooms)
         connectRooms(grid, rooms, rng)
-        placeToxicPools(grid, rooms, numToxicPools, rng)
+        val startTile = rooms.first().let { it.cx to it.cy }
+        placeToxicPools(grid, rooms, numToxicPools, rng, startTile)
         placeDoors(grid, rooms, numDoors, rng)
 
         val allFloorTiles = mutableListOf<Pair<Int, Int>>()
@@ -49,12 +50,10 @@ object ProceduralMapGenerator {
 
         val shuffledFloors = allFloorTiles.toMutableList().also { it.shuffle(rng) }
 
-        val firstRoom = rooms.first()
-        val startTile = Pair(firstRoom.cx, firstRoom.cy)
         grid[startTile.second][startTile.first] = TileType.FLOOR
 
         val lastRoom = rooms.last()
-        val exitTile = findFloorNear(lastRoom.cx, lastRoom.cy, grid, width, height)
+        val exitTile = findFloorNear(lastRoom.cx, lastRoom.cy, grid, width, height, startTile)
         grid[exitTile.second][exitTile.first] = TileType.EXTRACTION_LIFT
 
         val enemySpawnPositions = mutableListOf<Pair<Float, Float>>()
@@ -171,7 +170,8 @@ object ProceduralMapGenerator {
         grid: Array<Array<TileType>>,
         rooms: List<Room>,
         count: Int,
-        rng: Random
+        rng: Random,
+        start: Pair<Int, Int>
     ) {
         val candidates = mutableListOf<Pair<Int, Int>>()
         for (room in rooms.drop(1)) {
@@ -184,9 +184,17 @@ object ProceduralMapGenerator {
             }
         }
         candidates.shuffle(rng)
-        for (i in 0 until minOf(count, candidates.size)) {
-            val (cx, cy) = candidates[i]
+        var placed = 0
+        for ((cx, cy) in candidates) {
+            if (placed >= count) break
+            if ((cx to cy) == start) continue
             grid[cy][cx] = TileType.TOXIC_POOL
+            val view = grid.map { it.toList() }
+            if (MapConnectivity.reachable(view, start) == MapConnectivity.safeCells(view)) {
+                placed++
+            } else {
+                grid[cy][cx] = TileType.FLOOR
+            }
         }
     }
 
@@ -196,27 +204,36 @@ object ProceduralMapGenerator {
         count: Int,
         rng: Random
     ) {
-        var placed = 0
-        for (i in 0 until rooms.size - 1) {
-            if (placed >= count) break
-            val a = rooms[i]
-            val b = rooms[i + 1]
-            val midX = (a.cx + b.cx) / 2
-            val midY = (a.cy + b.cy) / 2
-            if (midY in grid.indices && midX in grid[0].indices && grid[midY][midX] == TileType.FLOOR) {
-                grid[midY][midX] = TileType.DOOR
-                placed++
+        // Put door frames at actual corridor crossings, not the midpoint of two rooms.
+        val candidates = mutableListOf<Pair<Int, Int>>()
+        val centers = rooms.map { it.cx to it.cy }.toSet()
+        for (y in 1 until grid.lastIndex) for (x in 1 until grid[y].lastIndex) {
+            if (grid[y][x] != TileType.FLOOR || (x to y) in centers) continue
+            val left = grid[y][x - 1] == TileType.WALL
+            val right = grid[y][x + 1] == TileType.WALL
+            val up = grid[y - 1][x] == TileType.WALL
+            val down = grid[y + 1][x] == TileType.WALL
+            if ((left && right && !up && !down) || (up && down && !left && !right)) {
+                candidates.add(x to y)
             }
+        }
+        candidates.shuffle(rng)
+        val placed = mutableListOf<Pair<Int, Int>>()
+        for ((x, y) in candidates) {
+            if (placed.size >= count) break
+            if (placed.any { (px, py) -> kotlin.math.abs(px - x) + kotlin.math.abs(py - y) < 3 }) continue
+            grid[y][x] = TileType.DOOR
+            placed.add(x to y)
         }
     }
 
-    private fun findFloorNear(x: Int, y: Int, grid: Array<Array<TileType>>, width: Int, height: Int): Pair<Int, Int> {
+    private fun findFloorNear(x: Int, y: Int, grid: Array<Array<TileType>>, width: Int, height: Int, excluded: Pair<Int, Int>): Pair<Int, Int> {
         for (radius in 0..maxOf(width, height)) {
             for (dy in -radius..radius) {
                 for (dx in -radius..radius) {
                     val nx = x + dx
                     val ny = y + dy
-                    if (ny in grid.indices && nx in grid[0].indices && grid[ny][nx] == TileType.FLOOR) {
+                    if (ny in grid.indices && nx in grid[0].indices && grid[ny][nx] == TileType.FLOOR && (nx to ny) != excluded) {
                         return Pair(nx, ny)
                     }
                 }

@@ -184,4 +184,25 @@ class GameViewModelTest {
         val foeCombatant = queue.combatants.firstOrNull { it.id == "mutant_1" }
         assertEquals(CombatantType.ENEMY, foeCombatant!!.type)
     }
+
+    @Test
+    fun walkThroughDoorEvenWithCompanionAndReachLift() {
+        val field = GameViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val state = field.get(viewModel) as MutableStateFlow<GameUiState>
+        val map = listOf(
+            List(5) { TileType.WALL },
+            listOf(TileType.WALL, TileType.FLOOR, TileType.DOOR, TileType.EXTRACTION_LIFT, TileType.WALL),
+            List(5) { TileType.WALL }
+        )
+        val ally = Enemy("vex", "Vex", 60, 60, 8, 4, 0, 'V', 0, null, 2.5f, 1.5f, isAlly = true)
+        state.value = GameUiState(player = Player(x = 1.5f, y = 1.5f), mapGrid = map,
+            activeEnemies = listOf(ally), discoveredTiles = setOf(1 to 1, 2 to 1, 3 to 1))
+        viewModel.handleTileTap(2, 1)
+        assertEquals(2.5f, state.value.player.x, 0.001f)
+        assertEquals(1.5f, state.value.activeEnemies.single().x, 0.001f)
+        viewModel.movePlayerIsometric(1, 0)
+        assertEquals(3.5f, state.value.player.x, 0.001f)
+        assertTrue(state.value.isVictory)
+    }
 }

@@ -858,12 +858,25 @@ class AsciiGlRenderer : GLSurfaceView.Renderer {
                 art.glyph(x, y + 3f * zoom, 11f * zoom, 14f * zoom, '^', 0xFAD476, 1f, true)
             }
             TileType.DOOR -> {
-                // Frame with a visible opening rather than an opaque symbol block.
-                art.diamond(x, y, hw * 0.87f, hh * 0.74f, 0x514634)
-                art.rect(x - 14f * zoom, y - 14f * zoom, 3f * zoom, 17f * zoom, 0x987644)
-                art.rect(x + 14f * zoom, y - 14f * zoom, 3f * zoom, 17f * zoom, 0x6E5639)
-                art.rect(x, y - 30f * zoom, 17f * zoom, 3f * zoom, 0xB2A17B)
-                art.rect(x + 12f * zoom, y - 28f * zoom, 2f * zoom, 2f * zoom, 0xF5C75B)
+                // The open frame follows the actual wall axis. Bright amber floor remains
+                // visible even when the neighboring walls partly obscure the vertical frame.
+                val grid = currentSnapshot.mapGrid
+                fun wallAt(c: Int, r: Int) = grid.getOrNull(r)?.getOrNull(c) == TileType.WALL
+                val eastWestPassage = wallAt(gridX, gridY - 1) && wallAt(gridX, gridY + 1)
+                val sx = hw * 0.70f
+                val sy = hh * (if (eastWestPassage) -0.70f else 0.70f)
+                val h = 30f * zoom
+                val ax = x - sx
+                val ay = y - sy
+                val bx = x + sx
+                val by = y + sy
+                art.diamond(x, y, hw * 0.90f, hh * 0.82f, 0xB98A3E)
+                art.diamond(x, y, hw * 0.69f, hh * 0.60f, 0x33474B)
+                art.rect(ax, ay - h / 2f, 2.6f * zoom, h / 2f, 0xA77C40)
+                art.rect(bx, by - h / 2f, 2.6f * zoom, h / 2f, 0xC69D57)
+                art.face(ax - 2f * zoom, ay - h, bx + 2f * zoom, by - h,
+                    bx + 2f * zoom, by - h + 4f * zoom, ax - 2f * zoom, ay - h + 4f * zoom, 0xD6B568)
+                art.rect(bx, by - h + 5f * zoom, 2f * zoom, 2f * zoom, 0xF5D882)
             }
             TileType.INTERACTIVE -> {
                 val prop = currentSnapshot.interactiveObjects[gridX to gridY]

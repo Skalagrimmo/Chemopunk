@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.MapConnectivity
 import com.example.data.ProceduralMapGenerator
 import com.example.data.TileType
 import kotlinx.coroutines.runBlocking
@@ -122,5 +123,19 @@ class ProceduralMapGeneratorTest {
         val sx = result.playerStart.first.toInt()
         val sy = result.playerStart.second.toInt()
         assertEquals("Player start must be FLOOR", TileType.FLOOR, result.grid[sy][sx])
+    }
+
+    @Test
+    fun everySafeTileAndLiftReachableAcrossSeeds() {
+        for (seed in 0L until 100L) {
+            val result = ProceduralMapGenerator.generate(seed = seed)
+            val start = result.playerStart.first.toInt() to result.playerStart.second.toInt()
+            val end = result.exitPosition.first.toInt() to result.exitPosition.second.toInt()
+            val reachable = MapConnectivity.reachable(result.grid, start)
+            assertEquals("Seed $seed", MapConnectivity.safeCells(result.grid), reachable)
+            assertTrue("Seed $seed lift", end in reachable)
+            assertNotEquals(start, end)
+            assertTrue("Seed $seed has corridor doors", result.grid.any { TileType.DOOR in it })
+        }
     }
 }
