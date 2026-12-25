@@ -49,7 +49,8 @@ import com.example.data.SkillType
 import com.example.data.StatusEffectType
 import com.example.ui.components.AsciiGlIsometricView
 import com.example.ui.components.AsciiIsometricView
-import com.example.ui.components.CombatModal
+import com.example.ui.components.MapCombatStrip
+import com.example.engine.MapCombatRules
 import com.example.ui.components.ControlDPad
 import com.example.ui.components.HudOverlay
 import com.example.ui.components.InventoryModal
@@ -91,6 +92,10 @@ import com.example.viewmodel.ViewMode
 fun GameScreen(viewModel: GameViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     var useOpenGlRenderer by remember { mutableStateOf(true) }
+    val combatActive = uiState.turnQueueState.isCombatActive
+    val combatReady = MapCombatRules.playerCanAct(uiState.turnQueueState) && !uiState.isGameOver && !uiState.isVictory
+    val currentTarget = uiState.activeEnemies.firstOrNull { it.id == uiState.activeCombatEnemy?.id && it.isAlive && !it.isAlly }
+    val attackReady = combatReady && currentTarget?.let { MapCombatRules.canAttack(uiState.player, it, uiState.mapGrid) } == true
 
     var isRadialMenuOpen by remember { mutableStateOf(false) }
     var radialTouchOffset by remember { mutableStateOf(Offset(200f, 300f)) }
@@ -163,15 +168,12 @@ fun GameScreen(viewModel: GameViewModel) {
                             screenShakeStartTime = uiState.screenShakeStartTime,
                             onTileTapped = { gx, gy -> viewModel.handleTileTap(gx, gy) },
                             onLongPress = { sx, sy, gx, gy ->
+                                if (combatReady) {
                                 radialTouchOffset = Offset(sx, sy)
                                 radialTargetTile = Pair(gx, gy)
-                                radialTargetEnemy = uiState.activeEnemies.firstOrNull { it.isAlive && it.x.toInt() == gx && it.y.toInt() == gy }
-                                    ?: uiState.activeEnemies.filter { it.isAlive }.minByOrNull { e ->
-                                        val dx = e.x - uiState.player.x
-                                        val dy = e.y - uiState.player.y
-                                        dx * dx + dy * dy
-                                    }
+                                radialTargetEnemy = uiState.activeEnemies.firstOrNull { it.isAlive && !it.isAlly && it.x.toInt() == gx && it.y.toInt() == gy && (gx to gy) in uiState.discoveredTiles }
                                 isRadialMenuOpen = true
+                                }
                             },
                             onDropFlare = { viewModel.deployEmergencyFlare() },
                             onRecenterCamera = {},
@@ -192,15 +194,12 @@ fun GameScreen(viewModel: GameViewModel) {
                             screenShakeStartTime = uiState.screenShakeStartTime,
                             onTileTapped = { gx, gy -> viewModel.handleTileTap(gx, gy) },
                             onLongPress = { sx, sy, gx, gy ->
+                                if (combatReady) {
                                 radialTouchOffset = Offset(sx, sy)
                                 radialTargetTile = Pair(gx, gy)
-                                radialTargetEnemy = uiState.activeEnemies.firstOrNull { it.isAlive && it.x.toInt() == gx && it.y.toInt() == gy }
-                                    ?: uiState.activeEnemies.filter { it.isAlive }.minByOrNull { e ->
-                                        val dx = e.x - uiState.player.x
-                                        val dy = e.y - uiState.player.y
-                                        dx * dx + dy * dy
-                                    }
+                                radialTargetEnemy = uiState.activeEnemies.firstOrNull { it.isAlive && !it.isAlly && it.x.toInt() == gx && it.y.toInt() == gy && (gx to gy) in uiState.discoveredTiles }
                                 isRadialMenuOpen = true
+                                }
                             },
                             onDropFlare = { viewModel.deployEmergencyFlare() },
                             onRecenterCamera = {},
@@ -234,7 +233,14 @@ fun GameScreen(viewModel: GameViewModel) {
                     )
                 }
 
-                // 3. Ergonomic Smartphone Bottom Thumb Deck (8-Way D-Pad + Primary Actions)
+                if (combatActive) {
+                    MapCombatStrip(queue = uiState.turnQueueState, target = currentTarget,
+                        attackReady = attackReady, canAct = combatReady,
+                        onDefend = viewModel::defendCombatTurn, onStim = viewModel::useCombatStimpack,
+                        onChem = viewModel::useCombatChemEffect)
+                }
+
+                // 3. Movement and combat actions share the world screen.
                 ControlDPad(
                     onMoveNorth = { viewModel.movePlayerIsometric(0, -1) },
                     onMoveSouth = { viewModel.movePlayerIsometric(0, 1) },
@@ -244,20 +250,23 @@ fun GameScreen(viewModel: GameViewModel) {
                     onMoveNorthEast = { viewModel.movePlayerIsometric(1, -1) },
                     onMoveSouthWest = { viewModel.movePlayerIsometric(-1, 1) },
                     onMoveSouthEast = { viewModel.movePlayerIsometric(1, 1) },
+                    combatActive = combatActive,
+                    controlsEnabled = combatReady,
+                    attackEnabled = attackReady,
                     onAction = {
-                        val selected = uiState.selectedTile
-                        if (selected != null) {
-                            viewModel.handleTileTap(selected.first, selected.second)
+                        if (combatActive) {
+                            viewModel.attackCombatEnemy()
                         } else {
-                            val targetEnemy = uiState.activeEnemies.minByOrNull { e ->
-                                val dx = e.x - uiState.player.x
-                                val dy = e.y - uiState.player.y
-                                dx * dx + dy * dy
-                            }
-                            if (targetEnemy != null) {
-                                viewModel.handleTileTap(targetEnemy.x.toInt(), targetEnemy.y.toInt())
+                            val selected = uiState.selectedTile
+                            if (selected != null) {
+                                viewModel.handleTileTap(selected.first, selected.second)
                             } else {
-                                viewModel.handleTileTap(uiState.player.x.toInt(), uiState.player.y.toInt())
+                                val target = uiState.activeEnemies.filter { it.isAlive && !it.isAlly &&
+                                    MapCombatRules.canAttack(uiState.player, it, uiState.mapGrid) &&
+                                    (it.x.toInt() to it.y.toInt()) in uiState.discoveredTiles }
+                                    .minByOrNull { MapCombatRules.distance(uiState.player, it) }
+                                if (target != null) viewModel.handleTileTap(target.x.toInt(), target.y.toInt())
+                                else viewModel.handleTileTap(uiState.player.x.toInt(), uiState.player.y.toInt())
                             }
                         }
                     },
@@ -268,7 +277,7 @@ fun GameScreen(viewModel: GameViewModel) {
 
             // Radial Context Quick-Action Menu (Long-Press Gesture Overlay)
             RadialQuickActionMenu(
-                visible = isRadialMenuOpen,
+                visible = isRadialMenuOpen && combatReady,
                 touchPosition = radialTouchOffset,
                 targetTile = radialTargetTile,
                 targetedEnemy = radialTargetEnemy ?: uiState.activeCombatEnemy,
@@ -277,8 +286,8 @@ fun GameScreen(viewModel: GameViewModel) {
                 onAttack = {
                     val enemy = radialTargetEnemy ?: uiState.activeCombatEnemy
                     if (enemy != null) {
-                        viewModel.handleTileTap(enemy.x.toInt(), enemy.y.toInt())
-                        viewModel.attackCombatEnemy()
+                        viewModel.selectCombatTarget(enemy.id)
+                        if (viewModel.uiState.value.activeCombatEnemy?.id == enemy.id) viewModel.attackCombatEnemy()
                     } else {
                         viewModel.attackCombatEnemy()
                     }
@@ -346,26 +355,7 @@ fun GameScreen(viewModel: GameViewModel) {
                         onClose = { viewModel.closeModal() }
                     )
                 }
-                ActiveModal.COMBAT -> {
-                    uiState.activeCombatEnemy?.let { enemy ->
-                        CombatModal(
-                            enemy = enemy,
-                            playerHp = uiState.player.hp,
-                            playerMaxHp = uiState.player.maxHp,
-                            playerToxicity = uiState.player.toxicity,
-                            playerStatusEffects = uiState.player.statusEffects,
-                            queueState = uiState.turnQueueState,
-                            availableTargets = uiState.activeEnemies.filter { it.isAlive && !it.isAlly },
-                            onSelectTarget = { targetId -> viewModel.selectCombatTarget(targetId) },
-                            onAttack = { viewModel.attackCombatEnemy() },
-                            onDefend = { viewModel.defendCombatTurn() },
-                            onUseStimpack = { viewModel.useCombatStimpack() },
-                            onUseChemEffect = { effectType -> viewModel.useCombatChemEffect(effectType) },
-                            onFlee = { viewModel.fleeCombat() },
-                            onClose = { viewModel.closeModal() }
-                        )
-                    }
-                }
+                ActiveModal.COMBAT -> Unit // Legacy enum; combat now lives on the map.
                 ActiveModal.QUEST_LOG -> {
                     QuestLogModal(
                         quests = uiState.quests,

@@ -70,6 +70,9 @@ fun ControlDPad(
     onAction: () -> Unit = {},
     onOpenInventory: () -> Unit = {},
     onWaitTurn: () -> Unit = {},
+    combatActive: Boolean = false,
+    controlsEnabled: Boolean = true,
+    attackEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val compact = LocalConfiguration.current.screenHeightDp < 460
@@ -108,6 +111,7 @@ fun ControlDPad(
                 ) {
                     DPadCell(
                         cellSize = cellSize,
+                        enabled = controlsEnabled,
                         icon = Icons.Default.ArrowUpward,
                         rotation = -45f,
                         contentDescription = "North-West",
@@ -120,6 +124,7 @@ fun ControlDPad(
 
                     DPadCell(
                         cellSize = cellSize,
+                        enabled = controlsEnabled,
                         icon = Icons.Default.ArrowUpward,
                         rotation = 0f,
                         contentDescription = "North",
@@ -132,6 +137,7 @@ fun ControlDPad(
 
                     DPadCell(
                         cellSize = cellSize,
+                        enabled = controlsEnabled,
                         icon = Icons.Default.ArrowUpward,
                         rotation = 45f,
                         contentDescription = "North-East",
@@ -150,6 +156,7 @@ fun ControlDPad(
                 ) {
                     DPadCell(
                         cellSize = cellSize,
+                        enabled = controlsEnabled,
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
                         rotation = 0f,
                         contentDescription = "West",
@@ -170,6 +177,7 @@ fun ControlDPad(
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = ripple(bounded = true, color = ImmersiveTeal),
+                                enabled = controlsEnabled && (!combatActive || attackEnabled),
                                 onClick = onAction
                             )
                             .testTag("btn_action_center"),
@@ -185,6 +193,7 @@ fun ControlDPad(
 
                     DPadCell(
                         cellSize = cellSize,
+                        enabled = controlsEnabled,
                         icon = Icons.AutoMirrored.Filled.ArrowForward,
                         rotation = 0f,
                         contentDescription = "East",
@@ -203,6 +212,7 @@ fun ControlDPad(
                 ) {
                     DPadCell(
                         cellSize = cellSize,
+                        enabled = controlsEnabled,
                         icon = Icons.Default.ArrowDownward,
                         rotation = 45f,
                         contentDescription = "South-West",
@@ -215,6 +225,7 @@ fun ControlDPad(
 
                     DPadCell(
                         cellSize = cellSize,
+                        enabled = controlsEnabled,
                         icon = Icons.Default.ArrowDownward,
                         rotation = 0f,
                         contentDescription = "South",
@@ -227,6 +238,7 @@ fun ControlDPad(
 
                     DPadCell(
                         cellSize = cellSize,
+                        enabled = controlsEnabled,
                         icon = Icons.Default.ArrowDownward,
                         rotation = -45f,
                         contentDescription = "South-East",
@@ -250,6 +262,7 @@ fun ControlDPad(
             // 1. Primary Action Button
             Button(
                 onClick = onAction,
+                enabled = controlsEnabled && (!combatActive || attackEnabled),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ImmersiveTeal,
@@ -274,7 +287,7 @@ fun ControlDPad(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "ACTION",
+                        text = if (combatActive) "ATTACK" else "ACTION",
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Black,
                         fontSize = 12.sp
@@ -290,6 +303,7 @@ fun ControlDPad(
                 // Inventory
                 Button(
                     onClick = onOpenInventory,
+                    enabled = controlsEnabled && !combatActive,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 3.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ImmersiveSurfaceVariant,
@@ -323,6 +337,7 @@ fun ControlDPad(
                 // Wait Turn
                 Button(
                     onClick = onWaitTurn,
+                    enabled = controlsEnabled,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 3.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ImmersiveSurfaceVariant,
@@ -345,7 +360,7 @@ fun ControlDPad(
                         )
                         Spacer(modifier = Modifier.width(2.dp))
                         Text(
-                            text = "WAIT",
+                            text = if (combatActive) "END" else "WAIT",
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp
@@ -363,6 +378,7 @@ fun ControlDPad(
 @Composable
 private fun DPadCell(
     cellSize: androidx.compose.ui.unit.Dp,
+    enabled: Boolean,
     icon: ImageVector,
     rotation: Float,
     contentDescription: String,
@@ -385,6 +401,7 @@ private fun DPadCell(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(bounded = true, color = tint),
+                enabled = enabled,
                 onClick = onClick
             )
             .testTag(testTag),
@@ -393,7 +410,7 @@ private fun DPadCell(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = tint,
+            tint = if (enabled) tint else tint.copy(alpha = 0.32f),
             modifier = Modifier
                 .size(if (isDiagonal) 15.dp else 18.dp)
                 .rotate(rotation)

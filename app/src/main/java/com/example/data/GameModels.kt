@@ -401,7 +401,8 @@ data class TurnCombatQueueState(
     val combatants: List<CombatQueueEntity> = emptyList(),
     val isCombatActive: Boolean = false,
     val activeCombatantId: String? = null,
-    val turnPhase: TurnPhase = TurnPhase.PLAYER_INPUT
+    val turnPhase: TurnPhase = TurnPhase.PLAYER_INPUT,
+    val encounterIds: Set<String> = emptySet()
 ) {
     val activeCombatant: CombatQueueEntity?
         get() = combatants.firstOrNull { it.id == activeCombatantId }

@@ -46,6 +46,7 @@ import com.example.engine.DynamicLightingEngine
 import com.example.engine.LightSource
 import com.example.engine.LightType
 import com.example.engine.NpcStateMachineEngine
+import com.example.engine.MapCombatRules
 import com.example.engine.ProceduralAudioManager
 import com.example.data.narrative.MarkdownNarrativeParser
 import com.example.data.narrative.NarrativeScriptDocument
@@ -56,6 +57,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -135,6 +138,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val parser = MarkdownParser(getApplication())
     private var parsedData: MarkdownParser.ParsedWorldData? = null
     private val npcStateMachineEngine = NpcStateMachineEngine()
+    private var combatTurnJob: Job? = null
+    private var defending = false
     private val lightingEngine = DynamicLightingEngine()
     val proceduralAudioManager = ProceduralAudioManager(viewModelScope)
 
@@ -806,6 +811,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     /** Transition to another zone, scaling remaining hostiles & dimming lights to match difficulty. */
     fun travelToZone(zoneId: String) {
         val zone = ZONES[zoneId] ?: return
+        resetMapCombat()
         val mult = zone.encounterMultiplier
 
         if (zone.useProcedural) {
@@ -892,7 +898,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 procResult.playerStart.first.toInt(),
                 procResult.playerStart.second.toInt()
             )
-            val initialQueue = buildTurnCombatQueue(currentPlayer, allEnemies, round = 1, currentActiveId = "player")
+            val initialQueue = buildTurnCombatQueue(currentPlayer, allEnemies, round = 1, currentActiveId = "player", combatActive = false)
 
             _uiState.update {
                 it.copy(
@@ -945,6 +951,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         assetFileName: String = "chemopank_world.md",
         encounterMultiplier: Float = 1.0f
     ) {
+        resetMapCombat()
         viewModelScope.launch {
             val data = parser.parseWorld(MarkdownParser.parseFromAssets(getApplication(), assetFileName).rawMarkdownText)
             parsedData = data
@@ -1040,7 +1047,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             val initialEnemies = initializeNpcStateMachines(scaledEnemies, data.mapGrid)
-            val initialQueue = buildTurnCombatQueue(player, initialEnemies, round = 1, currentActiveId = "player")
+            val initialQueue = buildTurnCombatQueue(player, initialEnemies, round = 1, currentActiveId = "player", combatActive = false)
 
             val (gridWithObjects, interactiveObjectsMap) = injectInteractiveObjects(data.mapGrid)
             val initialQuests = buildInitialQuests()
@@ -1116,7 +1123,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // If currently in combat modal, lock danger to high
-        if (state.activeModal == ActiveModal.COMBAT) {
+        if (state.turnQueueState.isCombatActive) {
             maxDanger = maxOf(maxDanger, 0.85f)
         }
 
@@ -1159,6 +1166,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun movePlayerIsometric(dx: Int, dy: Int) {
+        if (!canUseWorldAction() || dx !in -1..1 || dy !in -1..1 || (dx == 0 && dy == 0)) return
         val p = _uiState.value.player
         val targetX = p.x + dx
         val targetY = p.y + dy
@@ -1181,55 +1189,96 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleTileTap(gridX: Int, gridY: Int) {
-        val grid = _uiState.value.mapGrid
-        if (grid.isEmpty() || gridY !in grid.indices || gridX !in grid[gridY].indices) return
-
-        val p = _uiState.value.player
-        val px = p.x.toInt()
-        val py = p.y.toInt()
-
-        // Check if tapping an enemy
-        val enemy = _uiState.value.activeEnemies.firstOrNull { it.isAlive && it.x.toInt() == gridX && it.y.toInt() == gridY }
-        if (enemy != null) {
-            _uiState.update {
-                it.copy(
-                    selectedTile = Pair(gridX, gridY),
-                    combatLogs = it.combatLogs + CombatLogEntry("V.A.T.S. Locked: ${enemy.name} at [X:$gridX, Y:$gridY]")
-                )
+        if (!canUseWorldAction()) return
+        val state = _uiState.value
+        val grid = state.mapGrid
+        if (gridY !in grid.indices || gridX !in grid[gridY].indices) return
+        val pos = gridX to gridY
+        val player = state.player
+        val enemy = state.activeEnemies.firstOrNull { it.isAlive && it.x.toInt() == gridX && it.y.toInt() == gridY }
+        if (enemy != null && pos in state.discoveredTiles) {
+            if (enemy.isAlly) {
+                _uiState.update { it.copy(selectedTile = pos) }
+                return
             }
-
-            val dist = Math.hypot((enemy.x - p.x).toDouble(), (enemy.y - p.y).toDouble())
-            if (dist < 1.5) {
+            if (state.turnQueueState.isCombatActive) {
+                selectCombatTarget(enemy.id)
+            } else if (MapCombatRules.canAttack(player, enemy, grid)) {
                 engageHostiles(enemy)
+            } else {
+                _uiState.update { it.copy(selectedTile = pos) }
+                combatNotice("Target out of range or blocked")
             }
             return
         }
-
-        // Check if tapping an interactive object (terminal / locker / switch / beacon)
-        val interactive = _uiState.value.interactiveObjects[Pair(gridX, gridY)]
-        if (interactive != null) {
-            _uiState.update { it.copy(selectedTile = Pair(gridX, gridY)) }
-            interactWithObject(interactive)
+        val dx = gridX - player.x.toInt()
+        val dy = gridY - player.y.toInt()
+        val adjacent = dx in -1..1 && dy in -1..1
+        val interactive = state.interactiveObjects[pos]
+        if (interactive != null && pos in state.discoveredTiles && adjacent) {
+            if (state.turnQueueState.isCombatActive) {
+                combatNotice("Equipment unavailable during combat")
+            } else {
+                _uiState.update { it.copy(selectedTile = pos) }
+                interactWithObject(interactive)
+            }
             return
         }
-
-        // Check if tapping an adjacent tile: Walk there directly
-        val dx = gridX - px
-        val dy = gridY - py
-        if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && !(dx == 0 && dy == 0)) {
+        if (adjacent && (dx != 0 || dy != 0)) {
             movePlayerIsometric(dx, dy)
-            _uiState.update { it.copy(selectedTile = Pair(gridX, gridY)) }
-            return
+            if (!_uiState.value.turnQueueState.isCombatActive) _uiState.update { it.copy(selectedTile = pos) }
+        } else if (!state.turnQueueState.isCombatActive) {
+            _uiState.update { it.copy(selectedTile = pos) }
         }
+    }
 
-        // Otherwise, select the tile for inspection / targeting
-        val tile = grid[gridY][gridX]
-        _uiState.update {
-            it.copy(
-                selectedTile = Pair(gridX, gridY),
-                combatLogs = it.combatLogs + CombatLogEntry("Inspecting: $tile at [X:$gridX, Y:$gridY]")
-            )
+    private fun canUseWorldAction(): Boolean {
+        val state = _uiState.value
+        return !state.isGameOver && !state.isVictory && state.activeModal == ActiveModal.NONE &&
+            state.currentViewMode == ViewMode.ISOMETRIC_WORLD && MapCombatRules.playerCanAct(state.turnQueueState)
+    }
+
+    private fun combatNotice(msg: String) {
+        val p = _uiState.value.player
+        _uiState.update { it.copy(combatLogs = (it.combatLogs + CombatLogEntry(msg)).takeLast(200)) }
+        spawnFloatingText(msg, p.x, p.y, 0xFFE4BB60)
+    }
+
+    private fun focusedHostile(): Enemy? {
+        val state = _uiState.value
+        val id = state.activeCombatEnemy?.id ?: return null
+        return state.activeEnemies.firstOrNull { it.id == id && it.isAlive && !it.isAlly }
+    }
+
+    private fun resetMapCombat() {
+        combatTurnJob?.cancel()
+        combatTurnJob = null
+        defending = false
+        _uiState.update { it.copy(turnQueueState = TurnCombatQueueState(), activeCombatEnemy = null,
+            activeModal = if (it.activeModal == ActiveModal.COMBAT) ActiveModal.NONE else it.activeModal,
+            selectedTile = null) }
+    }
+
+    /** Keep the target live, follow its movement, and end only this encounter (not the entire map). */
+    private fun refreshEncounter(): Boolean {
+        val state = _uiState.value
+        val q = state.turnQueueState
+        val living = state.activeEnemies.filter { it.id in q.encounterIds && MapCombatRules.isThreat(state.player, it) }
+        if (state.isGameOver || state.isVictory || !q.isCombatActive || living.isEmpty()) {
+            if (q.isCombatActive || state.activeCombatEnemy != null) {
+                val fresh = buildTurnCombatQueue(state.player, state.activeEnemies, q.roundNumber,
+                    currentActiveId = "player", combatActive = false)
+                _uiState.update { it.copy(turnQueueState = fresh, activeCombatEnemy = null, selectedTile = null,
+                    activeModal = if (it.activeModal == ActiveModal.COMBAT) ActiveModal.NONE else it.activeModal,
+                    combatLogs = if (!it.isGameOver && !it.isVictory) (it.combatLogs + CombatLogEntry("Encounter ended.")).takeLast(200) else it.combatLogs) }
+            }
+            defending = false
+            return false
         }
+        val target = living.firstOrNull { it.id == state.activeCombatEnemy?.id }
+            ?: living.minByOrNull { MapCombatRules.distance(state.player, it) }!!
+        _uiState.update { it.copy(activeCombatEnemy = target, selectedTile = target.x.toInt() to target.y.toInt()) }
+        return true
     }
 
     fun movePlayerForward() {
@@ -1260,11 +1309,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun waitTurn() {
+        if (!canUseWorldAction()) return
         val player = _uiState.value.player
         val logs = _uiState.value.combatLogs + CombatLogEntry("Turn skipped: Standing ground (Sensors active)...")
         _uiState.update { it.copy(combatLogs = logs) }
         spawnFloatingText("WAIT TURN", player.x, player.y, 0xFF94A3B8)
-        advanceTurnQueue()
+        if (_uiState.value.turnQueueState.isCombatActive) advanceTurnQueue() else {
+            processCombatantTurnStatusEffects("player")
+            updateAllNpcsAi()
+            checkEnemyProximity(player.x, player.y)
+        }
     }
 
     /**
@@ -1372,7 +1426,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         spawnFloatingText("-${effect.magnitude} POISON", player.x, player.y, 0xFF10B981)
                     }
                     StatusEffectType.RADIATION -> {
-                        val newTox = (player.toxicity + effect.magnitude).coerceAtMost(100)
+                        val newTox = (player.toxicity + effect.magnitude).coerceAtMost(player.maxToxicity)
                         val newHp = (player.hp - (effect.magnitude / 2).coerceAtLeast(1)).coerceAtLeast(0)
                         player = player.copy(toxicity = newTox, hp = newHp)
                         logs.add(CombatLogEntry("☢ Radiation Sickness: +${effect.magnitude}% Toxicity, -${effect.magnitude / 2} HP!", isCritical = true))
@@ -1405,7 +1459,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            val isGameOver = player.hp <= 0 || player.toxicity >= 100
+            val isGameOver = player.hp <= 0 || player.toxicity >= player.maxToxicity
             val updatedPlayer = player.copy(statusEffects = remainingEffects)
             val refreshedQueue = buildTurnCombatQueue(updatedPlayer, state.activeEnemies)
 
@@ -1487,8 +1541,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         player: Player,
         enemies: List<Enemy>,
         round: Int = _uiState.value.turnQueueState.roundNumber.coerceAtLeast(1),
-        currentActiveId: String? = null
+        currentActiveId: String? = null,
+        combatActive: Boolean = _uiState.value.turnQueueState.isCombatActive,
+        encounterIds: Set<String>? = null
     ): TurnCombatQueueState {
+        val previous = _uiState.value.turnQueueState
+        val ids = if (combatActive) encounterIds ?: previous.encounterIds else emptySet()
+        val maxAp = MapCombatRules.BASE_AP + if (hasPerk("quick_reflexes")) 1 else 0
+        val ap = if (combatActive && previous.isCombatActive && encounterIds == null)
+            MapCombatRules.playerAp(previous).coerceIn(0, maxAp) else maxAp
         val stats = _uiState.value.gearStats
         val chipBonus = stats.activeChip?.damage ?: 0
 
@@ -1512,8 +1573,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             stateLabel = "PLAYER",
             isCurrentTurn = false,
             isAlive = player.hp > 0,
-            actionPoints = 2,
-            maxActionPoints = 2,
+            actionPoints = ap,
+            maxActionPoints = maxAp,
             attackPower = playerEffectiveAtk,
             defense = playerEffectiveDef,
             gridX = player.x,
@@ -1522,7 +1583,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         val enemyCombatants = enemies
-            .filter { it.isAlive }
+            .filter { it.isAlive && (!combatActive || it.id in ids) }
             .map { enemy ->
                 val baseSpeed = when {
                     enemy.id.contains("drone", ignoreCase = true) -> 18
@@ -1558,76 +1619,68 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
 
         val allSorted = (listOf(playerCombatant) + enemyCombatants).sortedByDescending { it.initiative }
-        val activeId = currentActiveId ?: allSorted.firstOrNull()?.id ?: "player"
+        val requested = currentActiveId ?: if (combatActive) previous.activeCombatantId else "player"
+        val activeId = requested?.takeIf { candidate -> allSorted.any { it.id == candidate } } ?: "player"
         val activeIdx = allSorted.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
 
         val finalizedList = allSorted.map { it.copy(isCurrentTurn = it.id == activeId) }
-        val isEngaged = enemies.any {
-            !it.isAlly && it.isAlive && (it.state == NpcState.AGGRESSIVE || Math.hypot((it.x - player.x).toDouble(), (it.y - player.y).toDouble()) <= 5.5)
-        }
+        val isEngaged = combatActive && enemyCombatants.any { it.type == CombatantType.ENEMY }
 
         return TurnCombatQueueState(
             roundNumber = round,
             currentTurnIndex = activeIdx,
             combatants = finalizedList,
-            isCombatActive = isEngaged || _uiState.value.activeModal == ActiveModal.COMBAT,
+            isCombatActive = isEngaged,
             activeCombatantId = activeId,
-            turnPhase = if (activeId == "player") TurnPhase.PLAYER_INPUT else TurnPhase.NPC_ACTION
+            turnPhase = if (activeId == "player") TurnPhase.PLAYER_INPUT else TurnPhase.NPC_ACTION,
+            encounterIds = if (isEngaged) ids else emptySet()
         )
     }
 
-    /**
-     * Cycles through turn queue in initiative order, triggering AI for NPCs or waiting for player input.
-     */
+    /** End player turn, then run each living NPC exactly once before opening the next player turn. */
     fun advanceTurnQueue() {
-        var state = _uiState.value
-        var currentQueue = state.turnQueueState
-        if (currentQueue.combatants.isEmpty()) {
-            val refreshed = buildTurnCombatQueue(state.player, state.activeEnemies)
-            _uiState.update { it.copy(turnQueueState = refreshed) }
-            return
+        val state = _uiState.value
+        val queue = state.turnQueueState
+        if (!queue.isCombatActive || queue.turnPhase != TurnPhase.PLAYER_INPUT || combatTurnJob?.isActive == true) return
+        if (!refreshEncounter()) return
+
+        val order = MapCombatRules.npcOrder(_uiState.value.turnQueueState)
+        // Publish the locked phase before launching, so a rapid second tap cannot spend another action.
+        _uiState.update { it.copy(turnQueueState = MapCombatRules.markTurn(it.turnQueueState,
+            order.firstOrNull() ?: "player", TurnPhase.NPC_ACTION)) }
+
+        combatTurnJob = viewModelScope.launch {
+            // A stunned player loses the next turn, but the scheduler keeps running.
+            while (refreshEncounter()) {
+                val npcIds = MapCombatRules.npcOrder(_uiState.value.turnQueueState)
+                for (id in npcIds) {
+                    if (!refreshEncounter()) break
+                    val enemy = _uiState.value.activeEnemies.firstOrNull { it.id == id && it.isAlive } ?: continue
+                    _uiState.update { it.copy(turnQueueState = MapCombatRules.markTurn(it.turnQueueState, enemy.id, TurnPhase.NPC_ACTION)) }
+                    delay(MapCombatRules.NPC_STEP_DELAY_MS)
+                    if (!refreshEncounter()) break
+                    if (processCombatantTurnStatusEffects(id)) executeNpcCombatantTurn(id)
+                    if (!refreshEncounter()) break
+                }
+                if (!refreshEncounter()) break
+                defending = false
+                // Tick player effects once, not on every AP or queue refresh.
+                val prev = _uiState.value.turnQueueState
+                _uiState.update { it.copy(turnQueueState = MapCombatRules.markTurn(
+                    prev.copy(roundNumber = prev.roundNumber + 1), "player", TurnPhase.ROUND_TRANSITION)) }
+                val ready = processCombatantTurnStatusEffects("player")
+                if (!refreshEncounter()) break
+                if (ready) {
+                    _uiState.update { s ->
+                        val q = MapCombatRules.markTurn(s.turnQueueState, "player", TurnPhase.PLAYER_INPUT, resetAp = true)
+                        s.copy(turnQueueState = q, combatLogs = (s.combatLogs + CombatLogEntry("Round ${q.roundNumber}: your turn.")).takeLast(200))
+                    }
+                    break
+                }
+                _uiState.update { it.copy(turnQueueState = MapCombatRules.markTurn(it.turnQueueState, "player", TurnPhase.NPC_ACTION)) }
+            }
+            combatTurnJob = null
         }
-
-        var processedCount = 0
-        while (processedCount < currentQueue.combatants.size) {
-            val nextIndex = (currentQueue.currentTurnIndex + 1) % currentQueue.combatants.size
-            val nextRound = if (nextIndex == 0) currentQueue.roundNumber + 1 else currentQueue.roundNumber
-            val nextCombatant = currentQueue.combatants.getOrNull(nextIndex) ?: return
-
-            val updatedCombatants = currentQueue.combatants.map {
-                it.copy(isCurrentTurn = it.id == nextCombatant.id)
-            }
-
-            val nextQueueState = currentQueue.copy(
-                roundNumber = nextRound,
-                currentTurnIndex = nextIndex,
-                combatants = updatedCombatants,
-                activeCombatantId = nextCombatant.id,
-                turnPhase = if (nextCombatant.isPlayer) TurnPhase.PLAYER_INPUT else TurnPhase.NPC_ACTION
-            )
-
-            _uiState.update { it.copy(turnQueueState = nextQueueState) }
-
-            val canAct = processCombatantTurnStatusEffects(nextCombatant.id)
-            state = _uiState.value
-            currentQueue = state.turnQueueState
-
-            if (!canAct) {
-                processedCount++
-                continue
-            }
-
-            if (!nextCombatant.isPlayer) {
-                executeNpcCombatantTurn(nextCombatant.id)
-                return
-            } else {
-                val logs = state.combatLogs + CombatLogEntry("⚡ Round $nextRound: Scythe-01 ready. (Your Turn)")
-                _uiState.update { it.copy(combatLogs = logs) }
-                return
-            }
-        }
-        val refreshed = buildTurnCombatQueue(state.player, state.activeEnemies, currentQueue.roundNumber + 1)
-        _uiState.update { it.copy(turnQueueState = refreshed) }
     }
 
     private fun executeNpcCombatantTurn(enemyId: String) {
@@ -1647,7 +1700,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
         val turnResult = npcStateMachineEngine.processNpcTurn(
             npc = enemy,
-            player = state.player,
+            player = if (defending) state.player.copy(defense = (state.player.defense * 1.5f).toInt()) else state.player,
             mapGrid = state.mapGrid,
             allNpcs = state.activeEnemies
         )
@@ -1659,7 +1712,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val logs = state.combatLogs.toMutableList()
         turnResult.stateChangeLog?.let { logs.add(CombatLogEntry(it)) }
         turnResult.combatLog?.let { logs.add(CombatLogEntry(it, isCritical = true)) }
-        turnResult.floatingText?.let { txt ->
+        turnResult.floatingText?.takeIf { turnResult.damageDealtToPlayer == 0 }?.let { txt ->
             spawnFloatingText(txt, turnResult.updatedNpc.x, turnResult.updatedNpc.y, turnResult.floatingTextColor)
         }
 
@@ -1669,11 +1722,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             val corrosionDefLoss = player.statusEffects.filter { it.type == StatusEffectType.CORROSION }.sumOf { it.magnitude }
             val armorDef = if (stats.totalArmorDefense > 0) stats.totalArmorDefense else (player.equippedArmor?.defense ?: 0)
             val chipDef = stats.activeChip?.defense ?: 0
-            val totalDef = ((armorDef + chipDef) / 2 - corrosionDefLoss).coerceAtLeast(0)
-            val netDmg = (turnResult.damageDealtToPlayer - totalDef).coerceAtLeast(1)
+            val totalDef = (((armorDef + chipDef) / 2 - corrosionDefLoss).coerceAtLeast(0) * if (defending) 1.5f else 1f).toInt()
+            val netDmg = ((turnResult.damageDealtToPlayer - totalDef) * if (hasPerk("tough_skin")) 0.9f else 1f).toInt().coerceAtLeast(1)
+            spawnFloatingText("-$netDmg HP", player.x, player.y, 0xFFFF4150)
+            triggerScreenShake(10f)
+            viewModelScope.launch { inventoryRepository.degradeEquippedArmor(1) }
 
             val newHp = (player.hp - netDmg).coerceAtLeast(0)
-            val newTox = (player.toxicity + turnResult.toxicityDealtToPlayer).coerceAtMost(100)
+            val newTox = (player.toxicity + turnResult.toxicityDealtToPlayer).coerceAtMost(player.maxToxicity)
             player = player.copy(hp = newHp, toxicity = newTox)
 
             // 20% Chance for mutant/toxic enemies to inflict poison on player
@@ -1689,7 +1745,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val isGameOver = player.hp <= 0 || player.toxicity >= 100
+        val isGameOver = player.hp <= 0 || player.toxicity >= player.maxToxicity
         val refreshedQueue = buildTurnCombatQueue(player, updatedEnemies, state.turnQueueState.roundNumber, currentActiveId = enemyId)
 
         _uiState.update {
@@ -1714,7 +1770,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val logs = state.combatLogs.toMutableList()
-        val hostiles = state.activeEnemies.filter { !it.isAlly && it.isAlive }
+        val hostiles = state.activeEnemies.filter { !it.isAlly && it.isAlive && it.id in state.turnQueueState.encounterIds }
         if (hostiles.isEmpty()) {
             logs.add(CombatLogEntry("${ally.name} stands guard — no hostiles remain."))
             val refreshed = buildTurnCombatQueue(state.player, state.activeEnemies, state.turnQueueState.roundNumber, currentActiveId = allyId)
@@ -1727,6 +1783,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             hostiles.minByOrNull { Math.hypot((it.x - ally.x).toDouble(), (it.y - ally.y).toDouble()) } ?: hostiles.first()
         }
+        if (Math.hypot((target.x - ally.x).toDouble(), (target.y - ally.y).toDouble()) > MapCombatRules.ATTACK_RANGE ||
+            !MapCombatRules.lineOfSight(ally.x.toInt(), ally.y.toInt(), target.x.toInt(), target.y.toInt(), state.mapGrid)) return
         val companion = state.companions.firstOrNull { it.id == allyId }
         val loyaltyBonus = companion?.loyalty?.div(2) ?: 0
         val isCrit = Math.random() < 0.20
@@ -1738,10 +1796,9 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         var updatedEnemies = state.activeEnemies.map { if (it.id == target.id) it.copy(hp = newHp, isAlive = newHp > 0) else it }
         if (newHp <= 0) {
             logs.add(CombatLogEntry("${target.name} is down (finished by ${ally.name})."))
-            updatedEnemies = updatedEnemies.filter { it.isAlive }
             bumpCompanionLoyalty(8)
         }
-        val remainingHostiles = updatedEnemies.filter { !it.isAlly && it.isAlive }
+        val remainingHostiles = updatedEnemies.filter { !it.isAlly && it.isAlive && it.id in state.turnQueueState.encounterIds }
         val (endModal, endEnemy) = if (remainingHostiles.isEmpty()) {
             logs.add(CombatLogEntry("✓ Encounter cleared. ${ally.name}: \"${companion?.quip ?: "Good work."}\""))
             Pair(ActiveModal.NONE, null)
@@ -1770,11 +1827,25 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun checkAndApplyPosition(newX: Float, newY: Float) {
+        if (!canUseWorldAction()) return
         val grid = _uiState.value.mapGrid
         if (grid.isEmpty()) return
 
+        if (newX < 0f || newY < 0f) return
         val tileC = newX.toInt()
         val tileR = newY.toInt()
+        val before = _uiState.value
+        val inCombat = before.turnQueueState.isCombatActive
+        val occupant = before.activeEnemies.firstOrNull { it.isAlive && it.x.toInt() == tileC && it.y.toInt() == tileR }
+        if (occupant != null) {
+            if (!occupant.isAlly) {
+                if (inCombat) selectCombatTarget(occupant.id) else engageHostiles(occupant)
+            }
+            return
+        }
+        val px = before.player.x.toInt()
+        val py = before.player.y.toInt()
+        if (tileC != px && tileR != py && !MapCombatRules.lineOfSight(px, py, tileC, tileR, grid)) return
 
         if (tileR in grid.indices && tileC in grid[tileR].indices) {
             val tile = grid[tileR][tileC]
@@ -1793,13 +1864,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 val newDiscovered = _uiState.value.discoveredTiles + computeFov(tileC, tileR)
 
                 if (tile == TileType.TOXIC_POOL) {
-                    tox = (tox + 4).coerceAtMost(100)
+                    tox = (tox + 4).coerceAtMost(before.player.maxToxicity)
                     logs.add(CombatLogEntry("Stepped in Toxic Sludge! Toxicity: $tox%"))
                     spawnFloatingText("+4% TOX", newX, newY, 0xFFFF4150)
                 }
 
                 val updatedPlayer = _uiState.value.player.copy(x = newX, y = newY, toxicity = tox)
-                val refreshedQueue = buildTurnCombatQueue(updatedPlayer, _uiState.value.activeEnemies)
+                val rebuilt = buildTurnCombatQueue(updatedPlayer, _uiState.value.activeEnemies)
+                val refreshedQueue = if (inCombat) MapCombatRules.spendMove(rebuilt) else rebuilt
                 val refreshedQuests = updateQuestsProgress(_uiState.value.copy(player = updatedPlayer))
 
                 _uiState.update { state ->
@@ -1808,18 +1880,24 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         discoveredTiles = newDiscovered,
                         combatLogs = logs,
                         turnQueueState = refreshedQueue,
-                        quests = refreshedQuests
+                        quests = refreshedQuests,
+                        isGameOver = updatedPlayer.hp <= 0 || updatedPlayer.toxicity >= updatedPlayer.maxToxicity
                     )
                 }
 
-                // Advance NPC State Machine Turn after player movement
-                updateAllNpcsAi()
-
-                // Check Enemy Encounter
-                checkEnemyProximity(newX, newY)
+                if (_uiState.value.isGameOver) { refreshEncounter(); return }
+                if (inCombat) {
+                    if (refreshEncounter() && MapCombatRules.playerAp(_uiState.value.turnQueueState) == 0) advanceTurnQueue()
+                } else {
+                    checkEnemyProximity(newX, newY)
+                    if (!_uiState.value.turnQueueState.isCombatActive) {
+                        updateAllNpcsAi()
+                        checkEnemyProximity(newX, newY)
+                    }
+                }
 
                 // Check Extraction
-                if (tile == TileType.EXTRACTION_LIFT) {
+                if (tile == TileType.EXTRACTION_LIFT && !_uiState.value.turnQueueState.isCombatActive) {
                     val finalQuests = updateQuestsProgress(_uiState.value.copy(isVictory = true))
                     _uiState.update { it.copy(isVictory = true, quests = finalQuests) }
                 }
@@ -1829,7 +1907,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateAllNpcsAi() {
         val state = _uiState.value
-        if (state.isGameOver || state.isVictory || state.mapGrid.isEmpty()) return
+        if (state.isGameOver || state.isVictory || state.mapGrid.isEmpty() || state.turnQueueState.isCombatActive) return
 
         val currentEnemies = state.activeEnemies
         var player = state.player
@@ -1838,7 +1916,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val stats = state.gearStats
 
         for (enemy in currentEnemies) {
-            if (!enemy.isAlive) {
+            if (!enemy.isAlive || enemy.isAlly) {
                 updatedEnemies.add(enemy)
                 continue
             }
@@ -1872,13 +1950,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             val netDmg = ((turnResult.damageDealtToPlayer - totalDef) * if (hasPerk("tough_skin")) 0.9f else 1f).toInt().coerceAtLeast(1)
 
                 val newHp = (player.hp - netDmg).coerceAtLeast(0)
-                val newTox = (player.toxicity + turnResult.toxicityDealtToPlayer).coerceAtMost(100)
+                val newTox = (player.toxicity + turnResult.toxicityDealtToPlayer).coerceAtMost(player.maxToxicity)
                 player = player.copy(hp = newHp, toxicity = newTox)
                 triggerScreenShake(12f)
             }
         }
 
-        val isGameOver = player.hp <= 0 || player.toxicity >= 100
+        val isGameOver = player.hp <= 0 || player.toxicity >= player.maxToxicity
         val refreshedQueue = buildTurnCombatQueue(player, updatedEnemies, state.turnQueueState.roundNumber)
 
         _uiState.update {
@@ -1894,10 +1972,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun checkEnemyProximity(px: Float, py: Float) {
-        if (_uiState.value.activeModal == ActiveModal.COMBAT) return
-        val enemies = _uiState.value.activeEnemies
+        val state = _uiState.value
+        if (state.turnQueueState.isCombatActive || state.isGameOver || state.isVictory) return
+        val enemies = state.activeEnemies
         val nearEnemy = enemies.filter { enemy ->
-            enemy.isAlive && !enemy.isAlly && Math.hypot((enemy.x - px).toDouble(), (enemy.y - py).toDouble()) < 2.2
+            enemy.isAlive && !enemy.isAlly && Math.hypot((enemy.x - px).toDouble(), (enemy.y - py).toDouble()) < 2.2 &&
+                MapCombatRules.lineOfSight(px.toInt(), py.toInt(), enemy.x.toInt(), enemy.y.toInt(), state.mapGrid)
         }.minByOrNull { enemy -> Math.hypot((enemy.x - px).toDouble(), (enemy.y - py).toDouble()) }
 
         if (nearEnemy != null) {
@@ -1906,8 +1986,13 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun attackCombatEnemy() {
-        val enemy = _uiState.value.activeCombatEnemy ?: return
+        if (!canUseWorldAction() || !_uiState.value.turnQueueState.isCombatActive) return
+        val enemy = focusedHostile() ?: return
         val player = _uiState.value.player
+        if (!MapCombatRules.canAttack(player, enemy, _uiState.value.mapGrid)) {
+            combatNotice("Out of range / blocked")
+            return
+        }
         val stats = _uiState.value.gearStats
         val skills = _uiState.value.skills
 
@@ -1937,6 +2022,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     turnQueueState = buildTurnCombatQueue(player, it.activeEnemies)
                 )
             }
+            advanceTurnQueue()
             return
         }
 
@@ -2000,9 +2086,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 state = enemy.state
             )
             val updatedEnemies = _uiState.value.activeEnemies.map { if (it.id == enemy.id) updatedEnemy else it }
-            val remainingEnemies = _uiState.value.activeEnemies.filter { it.id != enemy.id && it.isAlive }
-            val refreshedQueue = buildTurnCombatQueue(player, remainingEnemies)
-
             logs.add(CombatLogEntry("Defeated ${enemy.name}! +${enemy.expReward} EXP!"))
             bumpCompanionLoyalty(5)
             spawnFloatingText("+${enemy.expReward} EXP", enemy.x, enemy.y, 0xFF4FD1C5)
@@ -2038,18 +2121,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.value.copy(killCount = newKillCount, itemsCollected = newItemsCollected, player = updatedPlayer)
             )
 
-            val combatEnded = remainingEnemies.isEmpty()
-            val nextTarget = remainingEnemies.firstOrNull()
-            val nextModal = when {
-                _uiState.value.pendingPerkChoices.isNotEmpty() -> ActiveModal.PERK_SELECT
-                combatEnded -> ActiveModal.NONE
-                else -> ActiveModal.COMBAT
-            }
-
+            val refreshedQueue = buildTurnCombatQueue(updatedPlayer, updatedEnemies)
             _uiState.update {
                 it.copy(
-                    activeCombatEnemy = nextTarget,
-                    activeModal = nextModal,
+                    activeCombatEnemy = updatedEnemy,
+                    activeModal = if (it.pendingPerkChoices.isNotEmpty()) ActiveModal.PERK_SELECT else ActiveModal.NONE,
                     inventory = inv,
                     combatLogs = logs,
                     activeEnemies = updatedEnemies,
@@ -2076,103 +2152,43 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 logs.add(CombatLogEntry("🚨 ${enemy.name} is enraged (AGGRESSIVE)!"))
             }
 
-            // Enemy Counter-Attack with Room Armor Defense & Status Corrosion Calculation
-            val playerCorrosion = player.statusEffects.filter { it.type == StatusEffectType.CORROSION }.sumOf { it.magnitude }
-            val armorDef = if (stats.totalArmorDefense > 0) stats.totalArmorDefense else (player.equippedArmor?.defense ?: 0)
-            val chipDef = stats.activeChip?.defense ?: 0
-            val totalDef = (player.defense + armorDef + chipDef - playerCorrosion).coerceAtLeast(0)
-
-            val enemyDmg = ((enemy.attack - totalDef) * if (hasPerk("tough_skin")) 0.9f else 1f).toInt().coerceAtLeast(1)
-            val newPlayerHp = (player.hp - enemyDmg).coerceAtLeast(0)
-            val newTox = (player.toxicity + enemy.toxicityDamage).coerceAtMost(100)
-
-            logs.add(CombatLogEntry("${enemy.name} counter-attacked for $enemyDmg damage (Armor blocked ${totalDef} DMG)!"))
-
-            // Armor durability degradation on impact
-            triggerScreenShake(10f)
-            viewModelScope.launch {
-                inventoryRepository.degradeEquippedArmor(1)
-            }
-
-            // Enemy status application chance
-            var updatedPlayer = player.copy(hp = newPlayerHp, toxicity = newTox)
-            if (Math.random() < 0.3) {
-                if (enemy.toxicityDamage > 0) {
-                    val radEffect = StatusEffect(type = StatusEffectType.RADIATION, durationTurns = 3, magnitude = 4)
-                    val pEffects = updatedPlayer.statusEffects.toMutableList()
-                    pEffects.add(radEffect)
-                    updatedPlayer = updatedPlayer.copy(statusEffects = pEffects)
-                    logs.add(CombatLogEntry("☢ Irradiated by enemy toxic cloud! (+4% RADS/turn)", isCritical = true))
-                    spawnFloatingText("☢ IRRADIATED", updatedPlayer.x, updatedPlayer.y, 0xFFFFB020)
-                }
-            }
-
             val updatedEnemies = _uiState.value.activeEnemies.map { if (it.id == enemy.id) updatedEnemy else it }
-            val refreshedQueue = buildTurnCombatQueue(updatedPlayer, updatedEnemies)
-
-            if (newPlayerHp == 0 || newTox >= 100) {
-                _uiState.update { it.copy(isGameOver = true) }
-            } else {
-                _uiState.update {
-                    it.copy(
-                        activeCombatEnemy = updatedEnemy,
-                        activeEnemies = updatedEnemies,
-                        player = updatedPlayer,
-                        combatLogs = logs,
-                        turnQueueState = refreshedQueue
-                    )
-                }
-            }
+            val refreshedQueue = buildTurnCombatQueue(player, updatedEnemies)
+            _uiState.update { it.copy(activeCombatEnemy = updatedEnemy, activeEnemies = updatedEnemies,
+                combatLogs = logs.takeLast(200), turnQueueState = refreshedQueue) }
         }
+        // NPC damage is resolved only in the NPC phase, never as an extra immediate counterattack.
+        if (refreshEncounter()) advanceTurnQueue()
     }
 
     fun useCombatChemEffect(type: StatusEffectType) {
-        val player = _uiState.value.player
-        val enemy = _uiState.value.activeCombatEnemy
-        val logs = _uiState.value.combatLogs.toMutableList()
-
-        when (type) {
-            StatusEffectType.ADRENALINE -> {
-                applyStatusEffectToPlayer(StatusEffect(type = StatusEffectType.ADRENALINE, durationTurns = 3, magnitude = 8))
-            }
-            StatusEffectType.REGENERATION -> {
-                applyStatusEffectToPlayer(StatusEffect(type = StatusEffectType.REGENERATION, durationTurns = 4, magnitude = 7))
-            }
-            StatusEffectType.STUN -> {
-                if (enemy != null) {
-                    applyStatusEffectToEnemy(enemy.id, StatusEffect(type = StatusEffectType.STUN, durationTurns = 1, magnitude = 1))
-                }
-            }
-            StatusEffectType.CORROSION -> {
-                if (enemy != null) {
-                    applyStatusEffectToEnemy(enemy.id, StatusEffect(type = StatusEffectType.CORROSION, durationTurns = 3, magnitude = 6))
-                }
-            }
-            StatusEffectType.POISON -> {
-                if (enemy != null) {
-                    applyStatusEffectToEnemy(enemy.id, StatusEffect(type = StatusEffectType.POISON, durationTurns = 4, magnitude = 6))
-                    logs.add(CombatLogEntry("☣ Fired Neurotoxin Dart: ${enemy.name} Poisoned (6 DMG/turn)!"))
-                }
-            }
-            StatusEffectType.RADIATION -> {
-                cleansePlayerStatusEffects()
-                return
-            }
+        if (!canUseWorldAction()) return
+        val enemy = focusedHostile()
+        val targeted = type in listOf(StatusEffectType.STUN, StatusEffectType.CORROSION, StatusEffectType.POISON)
+        if (targeted && (enemy == null || !MapCombatRules.canAttack(_uiState.value.player, enemy, _uiState.value.mapGrid))) {
+            combatNotice("Select a hostile in range")
+            return
         }
-        _uiState.update { it.copy(combatLogs = logs) }
-        advanceTurnQueue()
+        when (type) {
+            StatusEffectType.ADRENALINE -> applyStatusEffectToPlayer(StatusEffect(type = type, durationTurns = 3, magnitude = 8))
+            StatusEffectType.REGENERATION -> applyStatusEffectToPlayer(StatusEffect(type = type, durationTurns = 4, magnitude = 7))
+            StatusEffectType.STUN -> applyStatusEffectToEnemy(enemy!!.id, StatusEffect(type = type, durationTurns = 1, magnitude = 1))
+            StatusEffectType.CORROSION -> applyStatusEffectToEnemy(enemy!!.id, StatusEffect(type = type, durationTurns = 3, magnitude = 6))
+            StatusEffectType.POISON -> applyStatusEffectToEnemy(enemy!!.id, StatusEffect(type = type, durationTurns = 4, magnitude = 6))
+            StatusEffectType.RADIATION -> cleansePlayerStatusEffects()
+        }
+        if (_uiState.value.turnQueueState.isCombatActive) advanceTurnQueue()
     }
 
     fun defendCombatTurn() {
-        val player = _uiState.value.player
-        val logs = _uiState.value.combatLogs + CombatLogEntry("Defensive Stance: Reinforced shielding (+50% DEF this turn).")
-        spawnFloatingText("DEFENSE UP +50%", player.x, player.y, 0xFF4FD1C5)
-        _uiState.update { it.copy(combatLogs = logs) }
-        applyStatusEffectToPlayer(StatusEffect(type = StatusEffectType.ADRENALINE, durationTurns = 1, magnitude = 5))
+        if (!canUseWorldAction() || !_uiState.value.turnQueueState.isCombatActive) return
+        defending = true
+        combatNotice("DEFENSE +50%")
         advanceTurnQueue()
     }
 
     fun useCombatStimpack() {
+        if (!canUseWorldAction() || !_uiState.value.turnQueueState.isCombatActive) return
         val player = _uiState.value.player
         val medicineBonus = _uiState.value.skills[SkillType.MEDICINE] ?: 0
         val stimAmount = 35 + medicineBonus * 3 + if (hasPerk("field_medic")) 20 else 0
@@ -2191,88 +2207,55 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun fleeCombat() {
-        val state = _uiState.value
-        val logs = state.combatLogs + CombatLogEntry("Tactical retreat: Disengaged hostile combat encounter.")
-        spawnFloatingText("DISENGAGED", state.player.x, state.player.y, 0xFFFFD700)
-
-        // Physical retreat: step the player away from the nearest hostile so the
-        // encounter does not instantly re-trigger on the next movement input.
-        val player = state.player
-        val nearestHostile = state.activeEnemies
-            .filter { it.isAlive && !it.isAlly }
-            .minByOrNull { Math.hypot((it.x - player.x).toDouble(), (it.y - player.y).toDouble()) }
-
-        var updatedPlayer = player
-        if (nearestHostile != null) {
-            val grid = state.mapGrid
-            val dx = (player.x - nearestHostile.x).toDouble()
-            val dy = (player.y - nearestHostile.y).toDouble()
-            val len = Math.hypot(dx, dy)
-            if (len > 0.01) {
-                val dirX = (dx / len).toFloat()
-                val dirY = (dy / len).toFloat()
-                // Try a 2-tile retreat, then 1 tile, keeping the player inside the grid
-                for (step in intArrayOf(2, 1)) {
-                    val nx = (player.x + dirX * step).coerceIn(0.5f, (grid.maxOfOrNull { it.size } ?: 1) - 0.5f)
-                    val ny = (player.y + dirY * step).coerceIn(0.5f, (grid.size - 0.5f).coerceAtLeast(0.5f))
-                    val tile = grid.getOrNull(ny.toInt())?.getOrNull(nx.toInt())
-                    if (tile != null && tile != TileType.WALL) {
-                        updatedPlayer = player.copy(x = nx, y = ny)
-                        break
-                    }
-                }
-            }
-        }
-
-        val refreshedQueue = buildTurnCombatQueue(updatedPlayer, state.activeEnemies.filter { it.isAlive && !it.isAlly })
-
-        _uiState.update {
-            it.copy(
-                activeModal = ActiveModal.NONE,
-                activeCombatEnemy = null,
-                player = updatedPlayer,
-                discoveredTiles = it.discoveredTiles + computeFov(updatedPlayer.x.toInt(), updatedPlayer.y.toInt()),
-                turnQueueState = refreshedQueue,
-                combatLogs = logs
-            )
-        }
+        if (!canUseWorldAction() || !_uiState.value.turnQueueState.isCombatActive) return
+        combatNotice("Move away from hostiles to disengage")
     }
 
-    /** Switch the focused combat target to another living enemy in the active encounter. */
     fun selectCombatTarget(enemyId: String) {
-        val enemy = _uiState.value.activeEnemies.firstOrNull { it.id == enemyId && it.isAlive } ?: return
-        _uiState.update { it.copy(activeCombatEnemy = enemy) }
+        if (!canUseWorldAction()) return
+        val state = _uiState.value
+        val enemy = state.activeEnemies.firstOrNull { it.id == enemyId && it.isAlive && !it.isAlly } ?: return
+        if ((enemy.x.toInt() to enemy.y.toInt()) !in state.discoveredTiles) return
+        if (!state.turnQueueState.isCombatActive) {
+            if (MapCombatRules.canAttack(state.player, enemy, state.mapGrid)) engageHostiles(enemy)
+            return
+        }
+        if (enemy.id !in state.turnQueueState.encounterIds) {
+            if (!MapCombatRules.canAttack(state.player, enemy, state.mapGrid)) {
+                combatNotice("Target outside the encounter")
+                return
+            }
+            val ids = state.turnQueueState.encounterIds + enemy.id
+            // Extend the encounter without resetting AP or the round.
+            _uiState.update { it.copy(turnQueueState = it.turnQueueState.copy(encounterIds = ids)) }
+            val q = buildTurnCombatQueue(state.player, state.activeEnemies)
+            _uiState.update { it.copy(turnQueueState = q) }
+        }
+        _uiState.update { it.copy(activeCombatEnemy = enemy, selectedTile = enemy.x.toInt() to enemy.y.toInt()) }
     }
 
-    /** Engage every nearby hostile at once, focusing `target` (falls back to the nearest). */
+    /** Enter the on-map encounter once, without opening a modal or resetting an active round. */
     private fun engageHostiles(target: Enemy) {
-        val player = _uiState.value.player
-        val all = _uiState.value.activeEnemies.filter { it.isAlive }
-        val hostiles = all.filter { !it.isAlly }
-        val allies = all.filter { it.isAlly }
-        val near = hostiles.filter { Math.hypot((it.x - player.x).toDouble(), (it.y - player.y).toDouble()) < 3.0 }
-        val engaged = if (near.isNotEmpty()) near else hostiles
-        if (engaged.isEmpty()) return
-        val participants = (engaged + allies).distinctBy { it.id }
-        val finalTarget = if (engaged.any { it.id == target.id }) {
-            target
-        } else {
-            engaged.minByOrNull { Math.hypot((it.x - player.x).toDouble(), (it.y - player.y).toDouble()) } ?: target
+        val state = _uiState.value
+        if (!canUseWorldAction() || target.isAlly || !target.isAlive) return
+        if (state.turnQueueState.isCombatActive) { selectCombatTarget(target.id); return }
+        val player = state.player
+        val participants = state.activeEnemies.filter {
+            it.isAlive && (it.isAlly || it.id == target.id ||
+                (MapCombatRules.distance(player, it) <= MapCombatRules.ATTACK_RANGE &&
+                    MapCombatRules.lineOfSight(player.x.toInt(), player.y.toInt(), it.x.toInt(), it.y.toInt(), state.mapGrid)))
         }
-        val queue = buildTurnCombatQueue(
-            player,
-            participants,
-            round = _uiState.value.turnQueueState.roundNumber,
-            currentActiveId = "player"
-        )
-        _uiState.update {
-            it.copy(
-                activeModal = ActiveModal.COMBAT,
-                activeCombatEnemy = finalTarget,
-                turnQueueState = queue.copy(isCombatActive = true),
-                combatLogs = it.combatLogs + CombatLogEntry("Engaged ${engaged.size} hostile(s): ${finalTarget.name}!")
-            )
-        }
+        val ids = participants.map { it.id }.toSet()
+        val queue = buildTurnCombatQueue(player, participants, round = 1, currentActiveId = "player",
+            combatActive = true, encounterIds = ids)
+        if (!queue.isCombatActive) return
+        _uiState.update { it.copy(
+            activeModal = ActiveModal.NONE,
+            activeCombatEnemy = target,
+            selectedTile = target.x.toInt() to target.y.toInt(),
+            turnQueueState = queue,
+            combatLogs = (it.combatLogs + CombatLogEntry("Combat initiated: ${target.name}. Your turn.")).takeLast(200)
+        ) }
     }
 
     fun equipInventoryItem(itemId: String) {
@@ -2630,6 +2613,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deployEmergencyFlare() {
+        if (!canUseWorldAction()) return
         val p = _uiState.value.player
         val flareId = "flare_${System.currentTimeMillis()}"
         val flareLight = LightSource(
@@ -2657,6 +2641,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         spawnFloatingText("FLARE DEPLOYED", p.x, p.y, 0xFFFF3B5C)
+        if (_uiState.value.turnQueueState.isCombatActive) advanceTurnQueue()
     }
 
     fun placeWallTorch(gridX: Int, gridY: Int) {
@@ -2687,6 +2672,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearSelectedTile() {
+        if (_uiState.value.turnQueueState.isCombatActive) return
         _uiState.update { it.copy(selectedTile = null) }
     }
 
@@ -2711,10 +2697,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setViewMode(mode: ViewMode) {
+        if (_uiState.value.turnQueueState.isCombatActive && mode != ViewMode.ISOMETRIC_WORLD) return
         _uiState.update { it.copy(currentViewMode = mode) }
     }
 
     fun openModal(modal: ActiveModal) {
+        if (modal == ActiveModal.COMBAT) return
+        if (_uiState.value.turnQueueState.isCombatActive && modal != ActiveModal.PERK_SELECT) {
+            if (MapCombatRules.playerCanAct(_uiState.value.turnQueueState)) combatNotice("Available after combat")
+            return
+        }
         _uiState.update { it.copy(activeModal = modal) }
     }
 
@@ -2728,6 +2720,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        combatTurnJob?.cancel()
         super.onCleared()
         proceduralAudioManager.release()
     }

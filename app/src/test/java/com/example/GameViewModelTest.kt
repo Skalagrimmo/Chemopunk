@@ -8,6 +8,10 @@ import com.example.data.NpcState
 import com.example.data.Perk
 import com.example.data.Player
 import com.example.data.SkillType
+import com.example.data.TileType
+import com.example.data.TurnPhase
+import com.example.viewmodel.GameUiState
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.example.viewmodel.ActiveModal
 import com.example.viewmodel.GameViewModel
 import com.example.viewmodel.ViewMode
@@ -55,7 +59,7 @@ class GameViewModelTest {
         assertEquals(ActiveModal.NONE, viewModel.uiState.value.activeModal)
 
         viewModel.openModal(ActiveModal.COMBAT)
-        assertEquals(ActiveModal.COMBAT, viewModel.uiState.value.activeModal)
+        assertEquals(ActiveModal.NONE, viewModel.uiState.value.activeModal) // combat cannot open a modal
 
         viewModel.openSkillsModal()
         assertEquals(ActiveModal.SKILLS, viewModel.uiState.value.activeModal)
@@ -132,6 +136,33 @@ class GameViewModelTest {
         val leave = root.node("greet")!!.options.first { it.action == com.example.data.DialogueAction.CLOSE }
         viewModel.selectDialogueOption(leave)
         assertEquals(ActiveModal.NONE, viewModel.uiState.value.activeModal)
+    }
+
+    @Test
+    fun testMapAttackLocksNpcPhaseWithoutOpeningModalOrDoubleDamage() {
+        val field = GameViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val state = field.get(viewModel) as MutableStateFlow<GameUiState>
+        val player = Player(x = 2.5f, y = 2.5f, hp = 100, maxHp = 100)
+        val enemy = Enemy("drone_fast", "Drone", 1000, 1000, 12, 2, 0, 'D', 0, null, 3.5f, 2.5f)
+        val map = List(7) { List(7) { TileType.FLOOR } }
+        state.value = GameUiState(player = player, activeEnemies = listOf(enemy), mapGrid = map,
+            discoveredTiles = (0..6).flatMap { y -> (0..6).map { x -> x to y } }.toSet())
+        viewModel.handleTileTap(3, 2)
+        assertTrue(state.value.turnQueueState.isCombatActive)
+        assertEquals("player", state.value.turnQueueState.activeCombatantId)
+        assertEquals(ActiveModal.NONE, state.value.activeModal)
+        viewModel.attackCombatEnemy()
+        assertEquals(TurnPhase.NPC_ACTION, state.value.turnQueueState.turnPhase)
+        assertEquals(100, state.value.player.hp) // no immediate counterattack
+        val hp = state.value.activeEnemies.single().hp
+        viewModel.attackCombatEnemy() // rapid press while NPC phase is locked
+        assertEquals(hp, state.value.activeEnemies.single().hp)
+        viewModel.movePlayerIsometric(0, 1)
+        assertEquals(2.5f, state.value.player.y, 0.001f)
+        viewModel.closeModal()
+        assertEquals(ActiveModal.NONE, state.value.activeModal)
+        assertTrue(state.value.turnQueueState.isCombatActive)
     }
 
     @Test
