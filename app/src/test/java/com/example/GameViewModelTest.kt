@@ -8,6 +8,10 @@ import com.example.data.NpcState
 import com.example.data.Perk
 import com.example.data.Player
 import com.example.data.SkillType
+import com.example.data.TileType
+import com.example.data.TurnPhase
+import com.example.viewmodel.GameUiState
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.example.viewmodel.ActiveModal
 import com.example.viewmodel.GameViewModel
 import com.example.viewmodel.ViewMode
@@ -55,7 +59,7 @@ class GameViewModelTest {
         assertEquals(ActiveModal.NONE, viewModel.uiState.value.activeModal)
 
         viewModel.openModal(ActiveModal.COMBAT)
-        assertEquals(ActiveModal.COMBAT, viewModel.uiState.value.activeModal)
+        assertEquals(ActiveModal.NONE, viewModel.uiState.value.activeModal) // combat cannot open a modal
 
         viewModel.openSkillsModal()
         assertEquals(ActiveModal.SKILLS, viewModel.uiState.value.activeModal)
@@ -135,6 +139,33 @@ class GameViewModelTest {
     }
 
     @Test
+    fun testMapAttackLocksNpcPhaseWithoutOpeningModalOrDoubleDamage() {
+        val field = GameViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val state = field.get(viewModel) as MutableStateFlow<GameUiState>
+        val player = Player(x = 2.5f, y = 2.5f, hp = 100, maxHp = 100)
+        val enemy = Enemy("drone_fast", "Drone", 1000, 1000, 12, 2, 0, 'D', 0, null, 3.5f, 2.5f)
+        val map = List(7) { List(7) { TileType.FLOOR } }
+        state.value = GameUiState(player = player, activeEnemies = listOf(enemy), mapGrid = map,
+            discoveredTiles = (0..6).flatMap { y -> (0..6).map { x -> x to y } }.toSet())
+        viewModel.handleTileTap(3, 2)
+        assertTrue(state.value.turnQueueState.isCombatActive)
+        assertEquals("player", state.value.turnQueueState.activeCombatantId)
+        assertEquals(ActiveModal.NONE, state.value.activeModal)
+        viewModel.attackCombatEnemy()
+        assertEquals(TurnPhase.NPC_ACTION, state.value.turnQueueState.turnPhase)
+        assertEquals(100, state.value.player.hp) // no immediate counterattack
+        val hp = state.value.activeEnemies.single().hp
+        viewModel.attackCombatEnemy() // rapid press while NPC phase is locked
+        assertEquals(hp, state.value.activeEnemies.single().hp)
+        viewModel.movePlayerIsometric(0, 1)
+        assertEquals(2.5f, state.value.player.y, 0.001f)
+        viewModel.closeModal()
+        assertEquals(ActiveModal.NONE, state.value.activeModal)
+        assertTrue(state.value.turnQueueState.isCombatActive)
+    }
+
+    @Test
     fun testCompanionEntersCombatQueueAsAlly() {
         val ally = Enemy(
             id = "vex", name = "Vex", hp = 60, maxHp = 60, attack = 8, armor = 4,
@@ -152,5 +183,26 @@ class GameViewModelTest {
         assertEquals(CombatantType.ALLY, allyCombatant!!.type)
         val foeCombatant = queue.combatants.firstOrNull { it.id == "mutant_1" }
         assertEquals(CombatantType.ENEMY, foeCombatant!!.type)
+    }
+
+    @Test
+    fun walkThroughDoorEvenWithCompanionAndReachLift() {
+        val field = GameViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val state = field.get(viewModel) as MutableStateFlow<GameUiState>
+        val map = listOf(
+            List(5) { TileType.WALL },
+            listOf(TileType.WALL, TileType.FLOOR, TileType.DOOR, TileType.EXTRACTION_LIFT, TileType.WALL),
+            List(5) { TileType.WALL }
+        )
+        val ally = Enemy("vex", "Vex", 60, 60, 8, 4, 0, 'V', 0, null, 2.5f, 1.5f, isAlly = true)
+        state.value = GameUiState(player = Player(x = 1.5f, y = 1.5f), mapGrid = map,
+            activeEnemies = listOf(ally), discoveredTiles = setOf(1 to 1, 2 to 1, 3 to 1))
+        viewModel.handleTileTap(2, 1)
+        assertEquals(2.5f, state.value.player.x, 0.001f)
+        assertEquals(1.5f, state.value.activeEnemies.single().x, 0.001f)
+        viewModel.movePlayerIsometric(1, 0)
+        assertEquals(3.5f, state.value.player.x, 0.001f)
+        assertTrue(state.value.isVictory)
     }
 }

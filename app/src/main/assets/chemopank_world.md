@@ -98,11 +98,11 @@ Welcome to **Sector 7 - Chemical Wasteland**, an underground bio-weapons lab and
 ```
 ####################
 #P..#......#.......#
-#...#..S...#...D...#
+#...+..S...+...D...#
 #...#......#.......#
-###.########.#######
+###+####+###+#######
 #.....#........#...#
-#.S...#...M....#...#
+#.S...+...M....+...#
 #.....#........#..E#
 ####################
 ```
@@ -111,6 +111,7 @@ Legend:
 - `P`: Player Start Position
 - `#`: Solid Bio-Steel Wall
 - `.`: Walkable Steel Grating
+- `+`: Open Security Doorway (walk through)
 - `S`: Mutated Acid Slug
 - `D`: Chem-Sentry Drone
 - `M`: Cyber-Mutant Boss

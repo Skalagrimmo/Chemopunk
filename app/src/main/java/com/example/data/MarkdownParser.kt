@@ -24,7 +24,8 @@ class MarkdownParser(private val context: Context? = null) {
         val storyNodes: Map<String, StoryNode>,
         val rawMarkdownText: String,
         val events: List<GameEvent> = emptyList(),
-        val document: NarrativeScriptDocument? = null
+        val document: NarrativeScriptDocument? = null,
+        val playerStart: Pair<Float, Float> = 1.5f to 1.5f
     )
 
     fun parseScriptFromAssets(fileName: String = "chemopank_world.md"): List<GameEvent> {
@@ -78,9 +79,17 @@ class MarkdownParser(private val context: Context? = null) {
                     }
                     fallbackGrid.add(row)
                 }
+                fallbackGrid[8][8] = TileType.EXTRACTION_LIFT
                 fallbackGrid
             }
 
+            val playerStart = MapConnectivity.resolveStart(grid, doc.playerStart)
+            val start = playerStart.first.toInt() to playerStart.second.toInt()
+            val reachable = MapConnectivity.reachable(grid, start)
+            val safe = MapConnectivity.safeCells(grid)
+            if (reachable != safe || reachable.none { (x, y) -> grid[y][x] == TileType.EXTRACTION_LIFT }) {
+                eventsList.add(GameEvent.ScriptLog("Map layout warning: disconnected rooms or missing accessible extraction.", isCritical = true))
+            }
             eventsList.add(GameEvent.MapGridParsed(grid))
             eventsList.add(GameEvent.ScriptLog("Markdown narrative script parsed: ${doc.storyNodes.size} story nodes, ${doc.items.size} items."))
 
@@ -92,7 +101,8 @@ class MarkdownParser(private val context: Context? = null) {
                 storyNodes = doc.storyNodes,
                 rawMarkdownText = markdownText,
                 events = eventsList,
-                document = doc
+                document = doc,
+                playerStart = playerStart
             )
         }
 
@@ -136,9 +146,9 @@ class MarkdownParser(private val context: Context? = null) {
 ```
 ##########
 #P..#...S#
-#...#....#
-###.####.#
-#...#...E#
+#...+....#
+###+####+#
+#...+...E#
 ##########
 ```
 

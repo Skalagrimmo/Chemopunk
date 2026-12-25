@@ -65,7 +65,8 @@ data class NarrativeScriptDocument(
     val mapGrid: List<List<TileType>> = emptyList(),
     val storyNodes: Map<String, StoryNode> = emptyMap(),
     val standaloneBlocks: List<MarkdownBlock> = emptyList(),
-    val rawText: String = ""
+    val rawText: String = "",
+    val playerStart: Pair<Float, Float>? = null
 ) {
     /**
      * Converts this parsed AST document into persistent Room entities.
@@ -802,30 +803,42 @@ object MarkdownNarrativeParser {
 
         finalizeCurrentSection()
 
-        // Map layout parsing
+        // Map markers are authoritative: each glyph gets its own instance.
         val mapGrid = mutableListOf<MutableList<TileType>>()
-        if (mapLines.isNotEmpty()) {
-            var enemyIndex = 0
-            mapLines.forEachIndexed { r, line ->
-                val row = mutableListOf<TileType>()
-                line.forEachIndexed { c, char ->
-                    when (char) {
-                        '#' -> row.add(TileType.WALL)
-                        'S', 'D', 'M' -> {
-                            row.add(TileType.FLOOR)
-                            if (enemyIndex < enemies.size) {
-                                enemies[enemyIndex].x = c + 0.5f
-                                enemies[enemyIndex].y = r + 0.5f
-                                enemyIndex++
-                            }
-                        }
-                        '~' -> row.add(TileType.TOXIC_POOL)
-                        'E' -> row.add(TileType.EXTRACTION_LIFT)
-                        else -> row.add(TileType.FLOOR)
+        var playerStart: Pair<Float, Float>? = null
+        val placedEnemies = mutableListOf<Enemy>()
+        val templates = enemies.associateBy { it.asciiGlyph }
+        val usedIds = mutableSetOf<String>()
+        mapLines.forEachIndexed { r, line ->
+            val row = mutableListOf<TileType>()
+            line.forEachIndexed { c, char ->
+                val x = c + 0.5f
+                val y = r + 0.5f
+                row.add(when (char) {
+                    '#' -> TileType.WALL
+                    '+' -> TileType.DOOR
+                    '~' -> TileType.TOXIC_POOL
+                    'E' -> TileType.EXTRACTION_LIFT
+                    'P' -> {
+                        if (playerStart == null) playerStart = x to y
+                        TileType.FLOOR
                     }
-                }
-                mapGrid.add(row)
+                    else -> {
+                        templates[char]?.let { template ->
+                            val id = if (usedIds.add(template.id)) template.id else {
+                                var candidate = "${template.id}_${r}_${c}"
+                                while (!usedIds.add(candidate)) candidate += "_"
+                                candidate
+                            }
+                            placedEnemies.add(template.copy(
+                                id = id, x = x, y = y, patrolOriginX = x, patrolOriginY = y
+                            ))
+                        }
+                        TileType.FLOOR
+                    }
+                })
             }
+            mapGrid.add(row)
         }
 
         val allBlocks = parseBlocks(markdownText, variableResolver)
@@ -835,11 +848,12 @@ object MarkdownNarrativeParser {
             assetFileName = assetFileName,
             config = config,
             items = items,
-            enemies = enemies,
+            enemies = if (mapGrid.isEmpty()) enemies else placedEnemies,
             mapGrid = mapGrid,
             storyNodes = storyNodes,
             standaloneBlocks = allBlocks,
-            rawText = markdownText
+            rawText = markdownText,
+            playerStart = playerStart
         )
     }
 
