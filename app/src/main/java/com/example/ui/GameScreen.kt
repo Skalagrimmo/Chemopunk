@@ -124,7 +124,12 @@ fun GameScreen(viewModel: GameViewModel) {
                     onOpenQuests = { viewModel.openModal(ActiveModal.QUEST_LOG) },
                     onOpenSkills = { viewModel.openSkillsModal() },
                     onOpenSynthesis = { viewModel.openSynthesisModal() },
-                    zoneName = uiState.currentZoneId.replaceFirstChar { c: Char -> if (c.isLowerCase()) c.uppercaseChar() else c },
+                    zoneName = when (uiState.currentZoneId) {
+                        "sewers" -> "TOXIC SEWERS"
+                        "surface" -> "CITY RUINS"
+                        else -> "SECTOR 7"
+                    },
+                    companions = uiState.companions,
                     factionReps = uiState.factionReps,
                     onOpenStoryNotes = { viewModel.setViewMode(ViewMode.STORY_DIALOGUE) },
                     onOpenMarkdownEditor = { viewModel.setViewMode(ViewMode.MARKDOWN_EDITOR) },
@@ -148,6 +153,8 @@ fun GameScreen(viewModel: GameViewModel) {
                             player = uiState.player,
                             enemies = uiState.activeEnemies,
                             lightSources = uiState.lightSources,
+                            interactiveObjects = uiState.interactiveObjects,
+                            zoneId = uiState.currentZoneId,
                             selectedTile = uiState.selectedTile,
                             discoveredTiles = uiState.discoveredTiles,
                             floatingTexts = uiState.floatingTexts,

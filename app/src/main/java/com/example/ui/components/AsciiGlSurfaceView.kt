@@ -93,7 +93,7 @@ class AsciiGlSurfaceView @JvmOverloads constructor(
 
                 zoomLevel = newZoom
                 onZoomChanged?.invoke(zoomLevel)
-                requestRender()
+                publishCamera()
                 return true
             }
         }
@@ -102,6 +102,8 @@ class AsciiGlSurfaceView @JvmOverloads constructor(
     val gestureDetector: GestureDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+
             override fun onScroll(
                 e1: MotionEvent?,
                 e2: MotionEvent,
@@ -111,7 +113,7 @@ class AsciiGlSurfaceView @JvmOverloads constructor(
                 if (scaleDetector.isInProgress) return false
                 panOffsetX -= distanceX
                 panOffsetY -= distanceY
-                requestRender()
+                publishCamera()
                 return true
             }
 
@@ -196,7 +198,7 @@ class AsciiGlSurfaceView @JvmOverloads constructor(
 
         zoomLevel = newZoom
         onZoomChanged?.invoke(zoomLevel)
-        requestRender()
+        publishCamera()
     }
 
     fun zoomIn(step: Float = 0.25f) {
@@ -225,8 +227,8 @@ class AsciiGlSurfaceView @JvmOverloads constructor(
         val gridX = (relScreenY + relScreenX) * 0.5f + camX
         val gridY = (relScreenY - relScreenX) * 0.5f + camY
 
-        val cellX = if (gridX >= 0) gridX.toInt() else gridX.toInt() - 1
-        val cellY = if (gridY >= 0) gridY.toInt() else gridY.toInt() - 1
+        val cellX = kotlin.math.floor(gridX).toInt()
+        val cellY = kotlin.math.floor(gridY).toInt()
 
         return Pair(cellX, cellY)
     }
@@ -245,7 +247,8 @@ class AsciiGlSurfaceView @JvmOverloads constructor(
         ditherStrength: Float = 1.0f,
         screenShakeIntensity: Float = 0f,
         screenShakeStartTime: Long = 0L,
-        enableSubPixel: Boolean = false
+        enableSubPixel: Boolean = false,
+        zoneId: String = "sector7"
     ) {
         playerX = player.x
         playerY = player.y
@@ -267,9 +270,15 @@ class AsciiGlSurfaceView @JvmOverloads constructor(
             zoomLevel = zoomLevel,
             scanlineIntensity = scanlineIntensity,
             ditherStrength = ditherStrength,
-            enableSubPixel = enableSubPixel
+            enableSubPixel = enableSubPixel,
+            zoneId = zoneId
         )
         renderer.updateState(snapshot)
+    }
+
+    private fun publishCamera() {
+        renderer.updateCamera(panOffsetX, panOffsetY, zoomLevel)
+        requestRender()
     }
 
     fun recenterCamera() {
@@ -277,7 +286,7 @@ class AsciiGlSurfaceView @JvmOverloads constructor(
         panOffsetY = 0f
         zoomLevel = DEFAULT_ZOOM
         onZoomChanged?.invoke(zoomLevel)
-        requestRender()
+        publishCamera()
     }
 }
 

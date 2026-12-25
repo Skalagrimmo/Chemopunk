@@ -141,7 +141,7 @@ object AsciiShaders {
             } else {
                 atlasSample = texture2D(u_FontAtlas, v_TexCoord);
             }
-            float rawGlyphMask = max(atlasSample.a, atlasSample.r);
+            float rawGlyphMask = atlasSample.a;
 
             // 1. High-Precision Adaptive Glyph Sharpness
             float sharpnessFactor = max(u_Sharpness, 1.0);
@@ -250,12 +250,14 @@ object AsciiShaders {
             vec3 lightTint = lightRgb / max(maxLightChan, 0.55);
 
             // Apply dynamic lighting and photon color to foreground & background
-            vec3 litFg = mix(ambientShadowTint * 1.8, v_FgColor.rgb * lightTint * lightIntensity, shadowCoeff * 0.85 + 0.15);
+            vec3 litFg = mix(ambientShadowTint * 1.8, v_FgColor.rgb * atlasSample.rgb * lightTint * lightIntensity, shadowCoeff * 0.85 + 0.15);
             vec3 litBg = mix(ambientShadowTint, v_BgColor.rgb * lightTint * (lightIntensity * 0.85), shadowCoeff);
 
             // Composite character glyph over background tile
-            vec3 finalRgb = mix(litBg, litFg, glyphMask);
-            float finalAlpha = max(v_BgColor.a, v_FgColor.a * glyphMask);
+            float fgAlpha = v_FgColor.a * glyphMask;
+            float bgAlpha = v_BgColor.a * (1.0 - fgAlpha);
+            float finalAlpha = fgAlpha + bgAlpha;
+            vec3 finalRgb = (litFg * fgAlpha + litBg * bgAlpha) / max(finalAlpha, 0.0001);
 
             if (finalAlpha <= 0.01) {
                 discard;
@@ -415,7 +417,7 @@ object AsciiShaders {
             // Calculate UV coordinate in the 16x16 font atlas
             vec2 atlasUv = (vec2(col, row) + localCellCoord) / 16.0;
             vec4 glyphSample = texture2D(u_FontAtlas, atlasUv);
-            float glyphAlpha = max(glyphSample.a, glyphSample.r);
+            float glyphAlpha = glyphSample.a;
 
             // Background cell shade vs foreground character glyph
             vec3 bgShade = litRgb * 0.12;
